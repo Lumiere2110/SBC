@@ -1,0 +1,122 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SBC — サイバーセキュリティ・カードバトル</title>
+<link rel="stylesheet" href="css/style.css">
+</head>
+<body>
+
+<!-- ===== 上部：タイトルとターン表示 ===== -->
+<header class="topbar">
+  <div class="logo">SBC<span>サイバーセキュリティ・カードバトル（プロトタイプ）</span></div>
+  <div id="turn-indicator" class="turn-indicator"></div>
+  <button id="btn-rules" class="btn btn-ghost" type="button">ルール</button>
+</header>
+
+<!-- ===== 盤面：プレイヤー1 ｜ 中央共有サーバー ｜ プレイヤー2 ===== -->
+<main class="board">
+  <section id="player-0" class="player-panel p0"></section>
+
+  <section class="center-panel">
+    <h2>中央共有サーバー</h2>
+    <div id="central-server" class="central-server"></div>
+    <div class="deck-info">山札 <strong id="deck-count">0</strong> 枚</div>
+    <button id="btn-access" class="btn btn-access" type="button"></button>
+    <div id="access-note" class="note"></div>
+    <h3>ログ</h3>
+    <ol id="log" class="log"></ol>
+  </section>
+
+  <section id="player-1" class="player-panel p1"></section>
+</main>
+
+<!-- ===== 下部：操作中プレイヤーの手札と操作 ===== -->
+<section class="hand-area">
+  <div id="prompt" class="prompt"></div>
+  <div class="hand-head">
+    <span id="hand-title"></span>
+    <div class="hand-buttons">
+      <button id="btn-pass" class="btn btn-warn" type="button">防御しない</button>
+      <button id="btn-end" class="btn btn-end" type="button">ターン終了</button>
+    </div>
+  </div>
+  <div id="hand" class="hand"></div>
+</section>
+
+<!-- ===== 画面の受け渡し（相手の手札を見せないためのカバー） ===== -->
+<div id="cover" class="overlay hidden">
+  <div class="overlay-box">
+    <div id="cover-kind" class="cover-kind"></div>
+    <div id="cover-title" class="cover-title"></div>
+    <ul id="cover-news" class="cover-news"></ul>
+    <p class="note">ほかのプレイヤーは画面を見ないでください。</p>
+    <button id="btn-reveal" class="btn btn-big" type="button"></button>
+  </div>
+</div>
+
+<!-- ===== カード取得の結果（取得した本人にだけ表示） ===== -->
+<div id="draw-modal" class="overlay hidden">
+  <div class="overlay-box">
+    <div class="cover-kind">中央サーバーからカードを取得しました</div>
+    <div id="draw-card" class="draw-card"></div>
+    <button id="btn-draw-ok" class="btn btn-big" type="button">手札に加える</button>
+  </div>
+</div>
+
+<!-- ===== カードの詳細 ===== -->
+<div id="detail-modal" class="overlay hidden">
+  <div class="overlay-box">
+    <div id="detail-body"></div>
+    <button id="btn-detail-close" class="btn" type="button">閉じる</button>
+  </div>
+</div>
+
+<!-- ===== ルール ===== -->
+<div id="rules-modal" class="overlay hidden">
+  <div class="overlay-box rules">
+    <h2>ルール</h2>
+    <ul>
+      <li>2人で交互にターンを行い、<b>相手の個人サーバーのHPを0</b>にすると勝ち。初期HPは20。</li>
+      <li>ターンの流れ：ターン開始 → <b>APが6になる</b> → カードを使う／中央サーバーにアクセス → ターン終了 → 相手のターン。</li>
+      <li>APは最大6。ターン開始時に6に戻ります（残りは加算されません）。</li>
+      <li>ターン終了時に残ったAPは、<b>相手のターン中の防御・カウンター</b>に使えます。</li>
+      <li>相手が攻撃カードを使うと<b>防御タイミング</b>になり、攻撃を受けた側は防御・カウンターを<b>1枚だけ</b>使えます（使わなくてもOK）。</li>
+      <li>中央サーバーにアクセスすると、AP2で山札からカードを1枚取得できます。取ったカードは本人にしか見えません。山札がなくなると取得できません。</li>
+      <li>使ったカードは使用済みカード置き場に移り、両者に公開されます。</li>
+      <li>手番が変わるときは画面にカバーが出ます。交代してから「手札を表示する」を押してください。</li>
+    </ul>
+    <h3>カード一覧</h3>
+    <div id="rules-cards" class="rules-cards"></div>
+    <p class="disclaimer">※ カードの効果はゲーム用に簡略化したものです。実際のセキュリティ技術の動作とは同じではありません。各カードの「参考」欄は、元になった技術のごく簡単な説明です。</p>
+    <button id="btn-rules-close" class="btn" type="button">閉じる</button>
+  </div>
+</div>
+
+<!-- ===== 勝敗画面 ===== -->
+<div id="result" class="overlay hidden">
+  <div class="overlay-box result-box">
+    <div id="result-title" class="result-title"></div>
+    <div id="result-detail" class="result-detail"></div>
+    <button id="btn-rematch" class="btn btn-big" type="button">再戦する</button>
+  </div>
+</div>
+
+<!-- ロジック（画面に依存しない） -->
+<script src="js/config.js"></script>
+<script src="js/cards.js"></script>
+<script src="js/player.js"></script>
+<script src="js/hp.js"></script>
+<script src="js/ap.js"></script>
+<script src="js/deck.js"></script>
+<script src="js/effects.js"></script>
+<script src="js/turn.js"></script>
+<script src="js/victory.js"></script>
+<script src="js/game.js"></script>
+<!-- 画面表示 -->
+<script src="js/ui.js"></script>
+
+<div id="repo-name-badge" aria-hidden="true" style="position:fixed;left:6px;bottom:4px;z-index:2147483647;font:11px/1.2 system-ui,sans-serif;color:#888;opacity:.7;pointer-events:none;user-select:none;letter-spacing:.02em">SBC</div>
+</body>
+</html>
