@@ -8,10 +8,17 @@
 </head>
 <body>
 
-<!-- ===== 上部：タイトルとターン表示 ===== -->
+<!-- ===== 上部：タイトル・ターン表示・進行速度 ===== -->
 <header class="topbar">
   <div class="logo">SBC<span>サイバーセキュリティ・カードバトル（プロトタイプ）</span></div>
   <div id="turn-indicator" class="turn-indicator"></div>
+  <label class="speed">進行速度
+    <select id="speed">
+      <option value="manual" selected>手動（次へを押す）</option>
+      <option value="normal">標準（数秒ごとに自動）</option>
+      <option value="fast">高速（短い待ち時間）</option>
+    </select>
+  </label>
   <button id="btn-rules" class="btn btn-ghost" type="button">ルール</button>
 </header>
 
@@ -24,52 +31,70 @@
     <div id="central-server" class="central-server"></div>
     <div class="deck-info">山札 <strong id="deck-count">0</strong> 枚</div>
     <button id="btn-access" class="btn btn-access" type="button"></button>
-    <div id="access-note" class="note"></div>
-    <h3>ログ</h3>
-    <ol id="log" class="log"></ol>
+    <h3>戦闘ログ <small>（新しいものが上）</small></h3>
+    <div id="log" class="log"></div>
   </section>
 
   <section id="player-1" class="player-panel p1"></section>
 </main>
 
-<!-- ===== 下部：操作中プレイヤーの手札と操作 ===== -->
+<!-- ===== 下部：進行ボタン ＋（イベント表示 または 手札） ===== -->
 <section class="hand-area">
-  <div id="prompt" class="prompt"></div>
-  <div class="hand-head">
-    <span id="hand-title"></span>
-    <div class="hand-buttons">
+  <div class="controls">
+    <div id="prompt" class="prompt"></div>
+    <div class="control-buttons">
+      <button id="btn-back" class="btn" type="button" title="直前のイベントの説明を見る（ゲームの状態は戻りません）">◀ 戻る</button>
+      <button id="btn-next" class="btn btn-next" type="button">次へ ▶</button>
       <button id="btn-pass" class="btn btn-warn" type="button">防御しない</button>
       <button id="btn-end" class="btn btn-end" type="button">ターン終了</button>
     </div>
   </div>
-  <div id="hand" class="hand"></div>
+
+  <!-- イベント表示（ステップ進行中・「戻る」で過去を見ているとき） -->
+  <div id="stage" class="stage hidden">
+    <div id="stage-card" class="stage-card"></div>
+    <div class="stage-text">
+      <div id="stage-step" class="stage-step"></div>
+      <div id="stage-title" class="stage-title"></div>
+      <ul id="stage-lines" class="stage-lines"></ul>
+    </div>
+  </div>
+
+  <!-- 手札（操作できるとき） -->
+  <div id="hand-wrap">
+    <div id="hand-title" class="hand-title"></div>
+    <div id="hand" class="hand"></div>
+  </div>
 </section>
+
+<!-- 攻撃の演出に使う光線 -->
+<div id="beam" class="beam hidden"></div>
 
 <!-- ===== 画面の受け渡し（相手の手札を見せないためのカバー） ===== -->
 <div id="cover" class="overlay hidden">
   <div class="overlay-box">
     <div id="cover-kind" class="cover-kind"></div>
     <div id="cover-title" class="cover-title"></div>
+    <div class="cover-news-title">直前に起きたこと</div>
     <ul id="cover-news" class="cover-news"></ul>
     <p class="note">ほかのプレイヤーは画面を見ないでください。</p>
     <button id="btn-reveal" class="btn btn-big" type="button"></button>
   </div>
 </div>
 
-<!-- ===== カード取得の結果（取得した本人にだけ表示） ===== -->
-<div id="draw-modal" class="overlay hidden">
-  <div class="overlay-box">
-    <div class="cover-kind">中央サーバーからカードを取得しました</div>
-    <div id="draw-card" class="draw-card"></div>
-    <button id="btn-draw-ok" class="btn btn-big" type="button">手札に加える</button>
-  </div>
-</div>
-
-<!-- ===== カードの詳細 ===== -->
-<div id="detail-modal" class="overlay hidden">
-  <div class="overlay-box">
-    <div id="detail-body"></div>
-    <button id="btn-detail-close" class="btn" type="button">閉じる</button>
+<!-- ===== 使用前の確認画面（カードを大きく表示） ===== -->
+<div id="confirm" class="overlay hidden">
+  <div class="overlay-box confirm-box">
+    <div id="confirm-kind" class="cover-kind"></div>
+    <div class="confirm-body">
+      <div id="confirm-card" class="confirm-card"></div>
+      <dl id="confirm-info" class="confirm-info"></dl>
+    </div>
+    <div id="confirm-why" class="confirm-why"></div>
+    <div class="confirm-buttons">
+      <button id="btn-confirm-cancel" class="btn" type="button">キャンセル</button>
+      <button id="btn-confirm-ok" class="btn btn-big btn-go" type="button"></button>
+    </div>
   </div>
 </div>
 
@@ -86,6 +111,8 @@
       <li>中央サーバーにアクセスすると、AP2で山札からカードを1枚取得できます。取ったカードは本人にしか見えません。山札がなくなると取得できません。</li>
       <li>使ったカードは使用済みカード置き場に移り、両者に公開されます。</li>
       <li>手番が変わるときは画面にカバーが出ます。交代してから「手札を表示する」を押してください。</li>
+      <li>カードは選んだだけでは使われません。確認画面で内容を見てから実行します。</li>
+      <li>起きたことは1つずつ表示されます。「次へ」で進み、「戻る」で直前の説明を見直せます（ゲームの状態は戻りません）。進行速度は右上で「手動・標準・高速」から選べます。</li>
     </ul>
     <h3>カード一覧</h3>
     <div id="rules-cards" class="rules-cards"></div>
@@ -114,6 +141,9 @@
 <script src="js/turn.js"></script>
 <script src="js/victory.js"></script>
 <script src="js/game.js"></script>
+<!-- 演出（イベントの説明文と再生） -->
+<script src="js/describe.js"></script>
+<script src="js/playback.js"></script>
 <!-- 画面表示 -->
 <script src="js/ui.js"></script>
 

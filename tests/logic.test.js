@@ -146,16 +146,16 @@ test('防御側のAPが0なら防御カードは使えない', () => {
 });
 
 console.log('[6] 中央サーバーからのカード取得');
-test('アクセス：AP-2で1枚取得、山札が1枚減る、ログは本人だけにカード名', () => {
+test('アクセス：AP-2で1枚取得、山札が1枚減る、取得イベントは取得者付き', () => {
   const g = setup([], []);
   const before = g.state.deck.length;
   g.accessServer();
   assert.strictEqual(g.state.players[0].ap, 4);
   assert.strictEqual(g.state.players[0].hand.length, 1);
   assert.strictEqual(g.state.deck.length, before - 1);
-  const last = g.state.logs[g.state.logs.length - 1];
-  assert.strictEqual(last.secretFor, 0);
-  assert.ok(!last.text.includes('『'));
+  const types = g.state.events.map((e) => e.type);
+  assert.deepStrictEqual(types, ['access', 'draw']);
+  assert.strictEqual(g.state.events[1].player, 0);
 });
 test('カード取得カードでも1枚取得できる', () => {
   const g = setup(['acquire'], []);
@@ -205,7 +205,145 @@ test('再戦（reset）で初期状態に戻る', () => {
   assert.strictEqual(g.state.current, 0);
 });
 
-console.log('[8] ランダム対戦を最後まで回す（エラーが出ないか）');
+console.log('[8] イベント（ステップ進行のための記録）');
+const types = (g) => g.state.events.map((e) => e.type);
+test('攻撃→パス：カード使用・攻撃対象・ダメージ計算・HP変化の順', () => {
+  const g = setup(['strong_attack'], []);
+  g.playCard(0); g.pass();
+  assert.deepStrictEqual(types(g), ['cardUsed', 'attackDeclared', 'pass', 'damageCalc', 'hpChange']);
+  const hp = g.state.events[4];
+  assert.deepStrictEqual([hp.before, hp.after, hp.player], [20, 16, 1]);
+});
+test('ファイアウォールで防御：防御イベントのあとにダメージ計算', () => {
+  const g = setup(['strong_attack'], ['firewall']);
+  g.state.players[1].ap = 2;
+  g.playCard(0); g.playCard(0);
+  assert.deepStrictEqual(types(g), ['cardUsed', 'attackDeclared', 'cardUsed', 'shieldUp', 'damageCalc', 'hpChange']);
+  const calc = g.state.events[4];
+  assert.deepStrictEqual([calc.base, calc.reduced, calc.actual], [4, 2, 2]);
+});
+test('反撃：防御→ダメージ計算（0）→攻撃側のHP変化', () => {
+  const g = setup(['basic_attack'], ['counter_program']);
+  g.state.players[1].ap = 2;
+  g.playCard(0); g.playCard(0);
+  assert.deepStrictEqual(types(g), ['cardUsed', 'attackDeclared', 'cardUsed', 'counter', 'damageCalc', 'hpChange']);
+  assert.strictEqual(g.state.events[4].blocked, true);
+  assert.strictEqual(g.state.events[5].player, 0);
+  assert.strictEqual(g.state.players[0].hp, 19);
+});
+test('各イベントの状態の写しは、あとで状態が変わっても変わらない', () => {
+  const g = setup(['basic_attack', 'basic_attack'], []);
+  g.playCard(0); g.pass();
+  const snapHp = g.state.events[4].snap.players[1].hp;
+  g.playCard(0); g.pass();
+  assert.strictEqual(snapHp, 18);
+  assert.strictEqual(g.state.players[1].hp, 16);
+  // 最後のイベントの写し ＝ 実際の状態
+  const last = g.state.events[g.state.events.length - 1].snap;
+  assert.strictEqual(last.players[1].hp, g.state.players[1].hp);
+  assert.strictEqual(last.players[0].ap, g.state.players[0].ap);
+});
+test('失敗した操作はイベントを出さない（二重実行の防止）', () => {
+  const g = setup(['basic_attack'], []);
+  g.playCard(0);
+  const n = g.state.events.length;
+  assert.strictEqual(g.playCard(0).ok, false); // 防御側の手札は空
+  assert.strictEqual(g.endTurn().ok, false);
+  assert.strictEqual(g.state.events.length, n);
+});
+test('イベントの id は0から連番', () => {
+  const g = setup(['basic_attack'], []);
+  g.playCard(0); g.pass(); g.endTurn();
+  g.state.events.forEach((e, i) => assert.strictEqual(e.id, i));
+});
+
+console.log('[9] イベントの再生（ステップ進行）');
+require(path.join(__dirname, '..', 'js', 'playback.js'));
+require(path.join(__dirname, '..', 'js', 'describe.js'));
+// 画面の代わりに、表示されたイベントを記録するだけの仮の画面
+function fakeScreen(g) {
+  const rec = { shown: [], reviewed: [], idle: 0, timers: [] };
+  const timers = { set: (f, ms) => { rec.timers.push({ f, ms }); return rec.timers.length; }, clear: (t) => { rec.timers[t - 1].f = null; } };
+  const pb = new SBC.Playback(() => g.state.events, {
+    show: (ev, o) => { rec.shown.push(o.replay ? ev.id + "r" : ev.id); },
+    review: (ev) => rec.reviewed.push(ev.id),
+    idle: () => rec.idle++,
+    changed: () => {}
+  }, timers);
+  rec.runTimers = () => { const t = rec.timers.filter((x) => x.f); rec.timers = []; t.forEach((x) => x.f()); };
+  return { pb, rec };
+}
+test('「次へ」を連打しても1つずつしか進まない（演出中は無視）', () => {
+  const g = setup(['strong_attack'], []);
+  const { pb, rec } = fakeScreen(g);
+  g.playCard(0); pb.sync();
+  assert.deepStrictEqual(rec.shown, [0]);
+  pb.next(0); pb.next(0); pb.next(0);          // 演出中なので無視
+  assert.deepStrictEqual(rec.shown, [0]);
+  pb.finished(0);
+  pb.next(0); pb.next(0); pb.next(0);          // 1回目だけ有効、残りは古い token なので無視
+  assert.deepStrictEqual(rec.shown, [0, 1]);
+  pb.finished(1); pb.next(1);
+  assert.strictEqual(rec.idle, 1);
+  assert.strictEqual(pb.isPlaying(), false);
+});
+test('「戻る」は説明を見るだけで、ゲームの状態は変わらない', () => {
+  const g = setup(['basic_attack'], []);
+  const { pb, rec } = fakeScreen(g);
+  g.playCard(0); g.pass(); pb.sync();
+  [0, 1, 2].forEach((i) => { pb.finished(i); pb.next(i); });
+  const hp = g.state.players[1].hp, n = g.state.events.length;
+  pb.back(); pb.back();
+  assert.deepStrictEqual(rec.reviewed, [2, 1]);
+  assert.strictEqual(g.state.players[1].hp, hp);
+  assert.strictEqual(g.state.events.length, n);
+  pb.next(1);                                   // 2 の説明へ
+  pb.next(2);                                   // 表示中の 3 に戻る（演出はやり直さない）
+  assert.strictEqual(rec.shown[rec.shown.length - 1], '3r');
+});
+test('手動では自動で進まない／標準・高速は待ってから自動で進む', () => {
+  const g = setup(['basic_attack'], []);
+  const { pb, rec } = fakeScreen(g);
+  g.playCard(0); pb.sync(); pb.finished(0);
+  assert.strictEqual(rec.timers.length, 0);
+  pb.setSpeed('normal');
+  assert.strictEqual(rec.timers[0].ms, 2500);
+  rec.runTimers();
+  assert.deepStrictEqual(rec.shown, [0, 1]);
+  pb.setSpeed('fast'); pb.finished(1);
+  assert.strictEqual(rec.timers[rec.timers.length - 1].ms, 700);
+});
+test('「戻る」で過去を見ている間は自動で進まない', () => {
+  const g = setup(['basic_attack'], []);
+  const { pb, rec } = fakeScreen(g);
+  pb.setSpeed('fast');
+  g.playCard(0); pb.sync(); pb.finished(0);
+  rec.runTimers(); pb.finished(1);          // 1 へ自動で進む
+  pb.back();                                // 0 の説明を見る
+  rec.runTimers();
+  assert.deepStrictEqual(rec.shown, [0, 1]);
+});
+test('すべてのイベントに説明文がある', () => {
+  const g = setup(['basic_attack', 'firewall', 'backup', 'acquire'], ['counter_program']);
+  g.state.players[1].ap = 2;
+  g.playCard(0); g.playCard(0);                 // 攻撃 → 反撃
+  g.playCard(0); g.playCard(0); g.accessServer(); g.endTurn();
+  g.state.events.forEach((e) => {
+    assert.ok(SBC.Describe.lines(e, 0).length > 0, e.type);
+    assert.ok(SBC.Describe.title(e) !== e.type, e.type);
+  });
+});
+test('取得したカード名は本人にしか見えない', () => {
+  const g = setup([], []);
+  g.accessServer();
+  const ev = g.state.events[1];
+  const name = SBC.CARDS[ev.cardId].name;
+  assert.ok(SBC.Describe.lines(ev, 0).join().includes(name));
+  assert.ok(!SBC.Describe.lines(ev, 1).join().includes(name));
+  assert.ok(!SBC.Describe.logLines(ev, null).join().includes(name));
+});
+
+console.log('[10] ランダム対戦を最後まで回す（エラーが出ないか）');
 test('ランダムに1000試合', () => {
   for (let n = 0; n < 1000; n++) {
     const g = new SBC.Game();

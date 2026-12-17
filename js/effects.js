@@ -5,12 +5,14 @@
 //   canUse(game, player, effect)    … 使える状態か（使えないなら理由の文字列を返す）
 //   apply(game, player, effect)     … 自分のターンに使ったときの処理
 //   respond(game, player, effect)   … 相手の攻撃を受けたときに使ったときの処理
-// 画面表示の処理（ui.js）はここを呼ばない。ここも画面には触らない。
+//
+// 数値の計算はここで「一度だけ」行い、起きたことは game.emit() でイベントとして記録する。
+// 画面（ui.js）はそのイベントを順番に再生するだけで、ここは画面には触らない。
 // =============================================================
 var SBC = globalThis.SBC = globalThis.SBC || {};
 
 SBC.Effects = {
-  // 攻撃：相手サーバーへダメージ。相手には防御・カウンターの機会が1回ある
+  // 攻撃：攻撃を宣言する。ダメージの計算は、相手が防御・カウンターを選んだあと（game.resolveAttack）
   attack: {
     apply: function (game, player, effect) {
       game.startAttack(player.index, effect.damage);
@@ -18,33 +20,34 @@ SBC.Effects = {
   },
 
   // ファイアウォール：次に受ける攻撃のダメージを減らす（重ねて使うと軽減量が加算される）
+  // 攻撃を受けたときに使うと、ダメージ計算より先に shield が増えるので、その攻撃に効く
   shield: {
     apply: function (game, player, effect) {
       player.shield += effect.amount;
-      game.log(player.name + 'のファイアウォールが起動（次の攻撃を' + effect.amount + '軽減）');
+      game.emit({ type: 'shieldUp', player: player.index, amount: effect.amount, shieldAfter: player.shield, response: false });
     },
     respond: function (game, player, effect) {
-      // 攻撃の処理より先に shield を足すので、この攻撃に効く
       player.shield += effect.amount;
-      game.log(player.name + 'がファイアウォールで防御（' + effect.amount + '軽減）');
+      game.emit({ type: 'shieldUp', player: player.index, amount: effect.amount, shieldAfter: player.shield, response: true });
     }
   },
 
   // バックアップ：自分のHPを回復
   heal: {
     apply: function (game, player, effect) {
+      var before = player.hp;
       var healed = SBC.HP.heal(player, effect.amount);
-      game.log(player.name + 'のサーバーがHPを' + healed + '回復');
+      game.emit({ type: 'heal', player: player.index, amount: healed, hpBefore: before, hpAfter: player.hp });
     }
   },
 
-  // 反撃プログラム：相手の攻撃を防ぎ、攻撃してきた相手にダメージ
+  // 反撃プログラム：相手の攻撃を防ぐ。相手への1ダメージは、ダメージ計算のあと（game.resolveAttack）で与える
   counter: {
     respond: function (game, player, effect) {
-      var attacker = game.state.players[game.state.pending.attacker];
-      game.state.pending.blocked = true;
-      SBC.HP.takeDirect(attacker, effect.damage);
-      game.log(player.name + 'の反撃プログラム！攻撃を防ぎ、' + attacker.name + 'に' + effect.damage + 'ダメージ');
+      var pending = game.state.pending;
+      pending.blocked = true;
+      pending.counterDamage = effect.damage;
+      game.emit({ type: 'counter', player: player.index, attacker: pending.attacker, damage: effect.damage });
     }
   },
 

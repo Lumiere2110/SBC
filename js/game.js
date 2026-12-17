@@ -3,6 +3,13 @@
 // player / hp / ap / deck / effects / turn / victory をつなぎ、
 // 画面（ui.js）から呼ばれる操作をまとめて提供する。画面には触らない。
 //
+// ■ ゲーム状態と演出の分離
+//   操作（playCard など）を呼ぶと、数値の計算はその場で一度だけ行われ、
+//   起きたことが「イベント」として state.events に順番に積まれる。
+//   各イベントには、その時点の状態の写し（snap）が付いている。
+//   画面はイベントを1つずつ再生し、snap を表示するので、
+//   演出をゆっくり見せても、計算が二重に行われたり、表示と状態が食い違ったりしない。
+//
 // state.phase（いまの状況）
 //   'main'     … 手番プレイヤーが行動中
 //   'response' … 攻撃を受けたプレイヤーが防御・カウンターを選ぶ時間
@@ -26,9 +33,10 @@ SBC.Game.prototype = {
       current: 0,        // 手番プレイヤーの index
       turnNumber: 1,
       phase: 'main',
-      pending: null,     // 処理待ちの攻撃 { attacker, defender, cardId, damage, blocked }
+      pending: null,     // 処理待ちの攻撃 { attacker, defender, damage, blocked, counterDamage }
       winner: null,      // 勝者の index / 'draw' / null
-      logs: []           // ログ { text, secretFor?, secretText? }
+      events: [],        // 起きたことの記録（画面はこれを順番に再生する）
+      actionCount: 0     // 何回目の操作か（イベントを操作ごとにまとめるため）
     };
     for (var i = 0; i < SBC.Config.PLAYER_COUNT; i++) {
       this.state.players.push(SBC.Player.create(i));
@@ -41,16 +49,32 @@ SBC.Game.prototype = {
         if (id) pl.hand.push(id);
       }
     });
-    this.log('ゲーム開始！各プレイヤーに手札を' + SBC.Config.INITIAL_HAND + '枚配りました');
     SBC.Turn.begin(this);
   },
 
-  // ---------- ログ ----------
-  // secretFor を付けると、その人にだけ secretText を見せ、他の人には text を見せる
-  log: function (text, secretFor, secretText) {
-    var entry = { text: text };
-    if (secretFor !== undefined) { entry.secretFor = secretFor; entry.secretText = secretText; }
-    this.state.logs.push(entry);
+  // ---------- イベント ----------
+  // 起きたことを1件記録する。その時点の状態の写し（snap）を付ける
+  emit: function (event) {
+    var s = this.state;
+    event.id = s.events.length;
+    event.action = s.actionCount;
+    event.snap = this.snapshot();
+    s.events.push(event);
+    return event;
+  },
+
+  // 画面表示に使う状態の写し（あとで状態が変わっても、この写しは変わらない）
+  snapshot: function () {
+    var s = this.state;
+    return {
+      players: s.players.map(function (p) {
+        return { hp: p.hp, ap: p.ap, shield: p.shield, hand: p.hand.slice(), discard: p.discard.slice() };
+      }),
+      deck: s.deck.length,
+      current: s.current,
+      turnNumber: s.turnNumber,
+      phase: s.phase
+    };
   },
 
   // いま操作するべきプレイヤー（攻撃を受けている間は防御側）
@@ -71,8 +95,8 @@ SBC.Game.prototype = {
     if (playerIndex !== this.actingPlayerIndex()) return 'いまは操作できません';
 
     if (s.phase === 'main' && def.timing === 'response') return '相手の攻撃を受けたときだけ使えます';
-    if (s.phase === 'response' && def.timing === 'main') return '自分のターンにだけ使えます';
-    if (!SBC.AP.canAfford(player, def.ap)) return 'APが足りません（必要AP ' + def.ap + '）';
+    if (s.phase === 'response' && def.timing === 'main') return '自分のターンにだけ使えます（攻撃を受けている今は使えません）';
+    if (!SBC.AP.canAfford(player, def.ap)) return 'APが足りません（必要AP ' + def.ap + '・残りAP ' + player.ap + '）';
 
     var handler = SBC.Effects[def.effect.kind];
     if (handler.canUse) {
@@ -88,7 +112,7 @@ SBC.Game.prototype = {
     if (s.phase !== 'main' || playerIndex !== s.current) return '自分のターンにだけアクセスできます';
     if (s.deck.length === 0) return '中央サーバーの山札がありません';
     if (!SBC.AP.canAfford(s.players[playerIndex], SBC.Config.ACCESS_COST)) {
-      return 'APが足りません（必要AP ' + SBC.Config.ACCESS_COST + '）';
+      return 'APが足りません（必要AP ' + SBC.Config.ACCESS_COST + '・残りAP ' + s.players[playerIndex].ap + '）';
     }
     return null;
   },
@@ -101,18 +125,21 @@ SBC.Game.prototype = {
     var why = this.checkCard(idx, handIndex);
     if (why) return { ok: false, reason: why };
 
+    s.actionCount++;
     var player = s.players[idx];
     var id = player.hand[handIndex];
     var def = SBC.CARDS[id];
+    var isResponse = s.phase === 'response';
 
     // AP消費 → 手札から取り除く → 使用済みカード置き場へ
+    var apBefore = player.ap;
     SBC.AP.spend(player, def.ap);
     player.hand.splice(handIndex, 1);
     player.discard.push(id);
-    this.log(player.name + 'が『' + def.name + '』を使用（AP-' + def.ap + '）');
+    this.emit({ type: 'cardUsed', player: idx, cardId: id, apBefore: apBefore, apAfter: player.ap, response: isResponse });
 
     var handler = SBC.Effects[def.effect.kind];
-    if (s.phase === 'response') {
+    if (isResponse) {
       handler.respond(this, player, def.effect);
       this.resolveAttack();
     } else {
@@ -124,8 +151,10 @@ SBC.Game.prototype = {
 
   // ---------- 操作：防御しない ----------
   pass: function () {
-    if (this.state.phase !== 'response') return { ok: false, reason: 'いまは防御のタイミングではありません' };
-    this.log(this.state.players[this.state.pending.defender].name + 'は防御しなかった');
+    var s = this.state;
+    if (s.phase !== 'response') return { ok: false, reason: 'いまは防御のタイミングではありません' };
+    s.actionCount++;
+    this.emit({ type: 'pass', player: s.pending.defender });
     this.resolveAttack();
     return { ok: true };
   },
@@ -135,34 +164,36 @@ SBC.Game.prototype = {
     var s = this.state;
     var why = this.checkAccess(s.current);
     if (why) return { ok: false, reason: why };
+    s.actionCount++;
     var player = s.players[s.current];
+    var apBefore = player.ap;
     SBC.AP.spend(player, SBC.Config.ACCESS_COST);
-    this.log(player.name + 'が中央サーバーにアクセス（AP-' + SBC.Config.ACCESS_COST + '）');
+    this.emit({ type: 'access', player: player.index, apBefore: apBefore, apAfter: player.ap });
     this.drawFromServer(player);
     return { ok: true };
   },
 
   // ---------- 操作：ターン終了 ----------
   endTurn: function () {
-    if (this.state.phase !== 'main') return { ok: false, reason: 'いまはターンを終了できません' };
+    var s = this.state;
+    if (s.phase !== 'main') return { ok: false, reason: 'いまはターンを終了できません' };
+    s.actionCount++;
     SBC.Turn.end(this);
-    if (SBC.Victory.isStalemate(this.state)) {
-      this.state.winner = 'draw';
-      this.state.phase = 'over';
-      this.log('山札がなくなり、どちらも攻撃カードを持っていないため引き分け');
+    if (SBC.Victory.isStalemate(s)) {
+      s.winner = 'draw';
+      s.phase = 'over';
+      this.emit({ type: 'gameOver', winner: 'draw' });
     }
     return { ok: true };
   },
 
   // ---------- 内部処理 ----------
-  // 中央サーバーから1枚引いて手札へ。カード名は本人にだけ見えるログにする
+  // 中央サーバーから1枚引いて手札へ。カード名は取得した本人にだけ見せる（画面側で判定）
   drawFromServer: function (player) {
     var id = SBC.Deck.draw(this.state.deck);
-    if (!id) { this.log('中央サーバーの山札がありません'); return null; }
+    if (!id) return null;
     player.hand.push(id);
-    this.state.lastDraw = { player: player.index, cardId: id };
-    this.log(player.name + 'が中央サーバーからカードを1枚取得',
-      player.index, 'あなたは中央サーバーから『' + SBC.CARDS[id].name + '』を取得');
+    this.emit({ type: 'draw', player: player.index, cardId: id });
     return id;
   },
 
@@ -170,25 +201,36 @@ SBC.Game.prototype = {
   startAttack: function (attackerIndex, damage) {
     var s = this.state;
     var defender = (attackerIndex + 1) % s.players.length;
-    s.pending = { attacker: attackerIndex, defender: defender, damage: damage, blocked: false };
+    s.pending = { attacker: attackerIndex, defender: defender, damage: damage, blocked: false, counterDamage: 0 };
     s.phase = 'response';
-    this.log(s.players[defender].name + 'のサーバーへ' + damage + 'ダメージの攻撃！（防御タイミング）');
+    this.emit({ type: 'attackDeclared', attacker: attackerIndex, defender: defender, damage: damage });
   },
 
-  // 攻撃の結果を確定する（防御・カウンター・パスのあと）
+  // 攻撃の結果を確定する（防御・カウンター・パスのあと）。ダメージ計算はここで一度だけ行う
   resolveAttack: function () {
     var s = this.state;
     var p = s.pending;
     var defender = s.players[p.defender];
-    if (p.blocked) {
-      this.log('攻撃は防がれた（ダメージ0）');
-    } else {
-      var r = SBC.HP.takeAttack(defender, p.damage);
-      this.log(defender.name + 'のサーバーに' + r.actual + 'ダメージ' +
-        (r.reduced > 0 ? '（ファイアウォールで' + r.reduced + '軽減）' : ''));
-    }
+    var attacker = s.players[p.attacker];
     s.pending = null;
     s.phase = 'main';
+
+    if (p.blocked) {
+      this.emit({ type: 'damageCalc', attacker: p.attacker, defender: p.defender, base: p.damage, reduced: 0, actual: 0, blocked: true });
+    } else {
+      var hpBefore = defender.hp;
+      var shieldBefore = defender.shield;
+      var r = SBC.HP.takeAttack(defender, p.damage);
+      this.emit({ type: 'damageCalc', attacker: p.attacker, defender: p.defender, base: p.damage,
+        shieldBefore: shieldBefore, reduced: r.reduced, actual: r.actual, blocked: false });
+      this.emit({ type: 'hpChange', player: p.defender, before: hpBefore, after: defender.hp, cause: 'attack', amount: r.actual });
+    }
+    // 反撃プログラムの1ダメージ（攻撃ではないのでファイアウォールでは軽減されない）
+    if (p.counterDamage > 0) {
+      var aBefore = attacker.hp;
+      SBC.HP.takeDirect(attacker, p.counterDamage);
+      this.emit({ type: 'hpChange', player: p.attacker, before: aBefore, after: attacker.hp, cause: 'counter', amount: p.counterDamage });
+    }
     this.updateWinner();
   },
 
@@ -198,7 +240,7 @@ SBC.Game.prototype = {
     if (w !== null) {
       this.state.winner = w;
       this.state.phase = 'over';
-      this.log(this.state.players[w].name + 'の勝利！相手のサーバーが停止しました');
+      this.emit({ type: 'gameOver', winner: w });
     }
   }
 };

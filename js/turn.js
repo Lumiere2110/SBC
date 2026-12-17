@@ -10,7 +10,6 @@ SBC.Turn = {
     var player = game.state.players[game.state.current];
     SBC.AP.refill(player);
     game.state.phase = 'main';
-    game.log('── ターン' + game.state.turnNumber + '：' + player.name + 'のターン（AP' + player.ap + '）');
   },
 
   // ターン終了 → 相手のターンへ移行
@@ -18,9 +17,10 @@ SBC.Turn = {
   // 自分の次のターン開始時に AP_PER_TURN へリセットされる（加算はしない）。
   end: function (game) {
     var s = game.state;
-    game.log(s.players[s.current].name + 'がターン終了');
+    var from = s.current;
     s.current = (s.current + 1) % s.players.length;
     s.turnNumber++;
     SBC.Turn.begin(game);
+    game.emit({ type: 'turnChange', from: from, to: s.current, turnNumber: s.turnNumber, ap: s.players[s.current].ap });
   }
 };
