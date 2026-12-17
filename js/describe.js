@@ -9,7 +9,10 @@
 var SBC = globalThis.SBC = globalThis.SBC || {};
 
 SBC.Describe = (function () {
-  function name(i) { return 'プレイヤー' + (i + 1); }
+  // プレイヤーの呼び名（CPU戦では「あなた」「CPU」に変える）
+  var names = ['プレイヤー1', 'プレイヤー2'];
+  function setNames(list) { names = list.slice(); }
+  function name(i) { return names[i]; }
   function card(id) { return SBC.CARDS[id]; }
   function other(i) { return (i + 1) % SBC.Config.PLAYER_COUNT; }
 
@@ -48,7 +51,7 @@ SBC.Describe = (function () {
       case 'cardUsed':
         d = card(ev.cardId);
         L.push(name(ev.player) + 'が『' + d.name + '』を使用しました。');
-        L.push('種類：' + SBC.CARD_TYPES[d.type].label + '　消費AP：' + d.ap + '（AP ' + ev.apBefore + ' → ' + ev.apAfter + '）');
+        L.push('種類：' + SBC.CARD_TYPES[d.type].label + '　消費AP：' + d.ap + (ev.response ? '（前のターンの残りAP ' : '（AP ') + ev.apBefore + ' → ' + ev.apAfter + '）');
         L.push('効果：' + d.text);
         L.push('使用対象：' + targetText(ev.cardId, ev.player));
         break;
@@ -106,6 +109,7 @@ SBC.Describe = (function () {
         break;
       case 'turnChange':
         L.push(name(ev.from) + 'のターンが終わりました。');
+        L.push(name(ev.from) + 'の残りAP ' + ev.snap.players[ev.from].ap + ' は、相手のターン中の防御・カウンターに使えます。');
         L.push('ターン ' + ev.turnNumber + '：' + name(ev.to) + 'のターン。APが ' + ev.ap + ' になります。');
         break;
       case 'gameOver':
@@ -133,7 +137,7 @@ SBC.Describe = (function () {
     switch (ev.type) {
       case 'cardUsed':
         d = card(ev.cardId);
-        return [d.name + 'を使用しました。' + (ev.response ? '（相手の攻撃に対して）' : ''), '消費AP：' + d.ap];
+        return [d.name + 'を使用しました。' + (ev.response ? '（相手の攻撃に対して）' : ''), '消費AP：' + d.ap + (ev.response ? '（前のターンの残りAPから）' : '')];
       case 'attackDeclared': return [name(ev.defender) + 'のサーバーを攻撃します（' + ev.damage + 'ダメージ）。'];
       case 'shieldUp': return [ev.response ? 'この攻撃のダメージを' + ev.amount + '軽減します。' : '次の攻撃ダメージを' + ev.amount + '軽減します。'];
       case 'heal': return ['自分のサーバーのHPを' + ev.amount + '回復しました（HP ' + ev.hpBefore + '→' + ev.hpAfter + '）。'];
@@ -155,5 +159,5 @@ SBC.Describe = (function () {
     return [];
   }
 
-  return { name: name, title: title, lines: lines, actor: actor, logLines: logLines, targetText: targetText };
+  return { name: name, setNames: setNames, title: title, lines: lines, actor: actor, logLines: logLines, targetText: targetText };
 })();

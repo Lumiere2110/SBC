@@ -96,7 +96,11 @@ SBC.Game.prototype = {
 
     if (s.phase === 'main' && def.timing === 'response') return '相手の攻撃を受けたときだけ使えます';
     if (s.phase === 'response' && def.timing === 'main') return '自分のターンにだけ使えます（攻撃を受けている今は使えません）';
-    if (!SBC.AP.canAfford(player, def.ap)) return 'APが足りません（必要AP ' + def.ap + '・残りAP ' + player.ap + '）';
+    if (!SBC.AP.canAfford(player, def.ap)) {
+      // 防御・カウンターは、前の自分のターンに使わずに残したAPを消費する
+      if (s.phase === 'response') return 'APが足りないので防御できません（必要AP ' + def.ap + '・前のターンの残りAP ' + player.ap + '）';
+      return 'APが足りません（必要AP ' + def.ap + '・残りAP ' + player.ap + '）';
+    }
 
     var handler = SBC.Effects[def.effect.kind];
     if (handler.canUse) {

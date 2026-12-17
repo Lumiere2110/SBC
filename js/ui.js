@@ -15,6 +15,13 @@ SBC.UI = (function () {
   var coverFrom = 0;      // カバーに「直前に起きたこと」として出すイベントの始まり
   var confirmCtx = null;  // 確認画面で選んでいるもの
   var animTimer = null;
+  // 対戦モード：null（未選択）/ 'cpu'（あなた＝プレイヤー1 対 CPU＝プレイヤー2）/ 'pvp'（2人対戦）
+  var mode = null;
+  var CPU = 1;            // CPU が操作するプレイヤーの index
+  var cpuTimer = null;
+  function isCpuTurn() {
+    return mode === 'cpu' && game.state.phase !== 'over' && game.actingPlayerIndex() === CPU;
+  }
 
   var $ = function (id) { return document.getElementById(id); };
   var PLAYER_COLORS = ['var(--p0)', 'var(--p1)'];
@@ -91,6 +98,49 @@ SBC.UI = (function () {
     renderLog();
     renderBottom();
     renderOverlays();
+    scheduleCpu();
+  }
+
+  // ---------- CPU ----------
+  // CPU の番で、イベントをすべて見終えていたら、少し考えてから1手だけ行う。
+  // 行動のイベントを見終えると再び render → scheduleCpu が呼ばれ、次の1手に進む。
+  // （「戻る」で振り返っている間や演出中は、CPU は待つ）
+  function scheduleCpu() {
+    if (cpuTimer || !isIdle() || !isCpuTurn()) return;
+    var mark = game.state.events.length;
+    var think = pb.speed === 'fast' ? 400 : 1000;
+    cpuTimer = setTimeout(function () {
+      cpuTimer = null;
+      // 待っている間に状況が変わっていたら何もしない（二重に行動しないため）
+      if (!isIdle() || !isCpuTurn() || game.state.events.length !== mark) { render(); return; }
+      var r = SBC.AI.perform(game, SBC.AI.decide(game, CPU));
+      if (!r.ok) r = game.state.phase === 'response' ? game.pass() : game.endTurn(); // 念のための保険
+      if (r.ok) pb.sync(); else render();
+    }, think);
+  }
+  function stopCpu() {
+    clearTimeout(cpuTimer);
+    cpuTimer = null;
+  }
+
+  // モードを選んで新しい対戦を始める
+  function startGame(m) {
+    stopCpu();
+    clearTimeout(animTimer);
+    mode = m;
+    SBC.Describe.setNames(m === 'cpu' ? ['あなた', 'CPU'] : ['プレイヤー1', 'プレイヤー2']);
+    game.reset();
+    pb.reset();
+    revealedFor = m === 'cpu' ? 0 : null; // CPU戦では画面の受け渡しをしない（あなたの手札だけ表示）
+    coverFrom = 0;
+    closeConfirm();
+    $('mode-label').textContent = m === 'cpu' ? 'CPU対戦' : '2人対戦';
+    $('mode').classList.add('hidden');
+    render();
+  }
+  function openModeSelect(canCancel) {
+    $('mode-cancel-wrap').classList.toggle('hidden', !canCancel);
+    $('mode').classList.remove('hidden');
   }
 
   function renderTurnIndicator(v) {
@@ -131,6 +181,8 @@ SBC.UI = (function () {
     if (pendingDef === i) tag = el('span', 'tag defend', '防御タイミング');
     else if (v.current === i && v.phase !== 'over') tag = el('span', 'tag turn', '手番');
     else tag = el('span', 'tag', '待機中');
+    if (mode === 'cpu' && i === CPU && isIdle() && isCpuTurn()) tag = el('span', 'tag turn thinking', '考え中…');
+    if (mode === 'cpu' && i === CPU) head.firstChild.textContent = name(i) + ' 🤖';
     head.appendChild(tag);
     panel.appendChild(head);
 
@@ -168,7 +220,8 @@ SBC.UI = (function () {
     // AP（数値と目盛り）
     var ap = el('div', 'stat');
     var apRow = el('div', 'stat-row');
-    apRow.appendChild(el('span', '', 'AP'));
+    // 相手のターン中に見えているAPは「前のターンの残り」＝防御・カウンターに使えるAP
+    apRow.appendChild(el('span', '', v.current === i ? 'AP' : 'AP（前のターンの残り・防御用）'));
     apRow.appendChild(el('strong', '', p.ap + ' / ' + SBC.Config.MAX_AP));
     ap.appendChild(apRow);
     var pips = el('div', 'pips');
@@ -333,13 +386,18 @@ SBC.UI = (function () {
     }
     var p = s.players[revealedFor];
     $('hand-title').textContent = name(revealedFor) + ' の手札（' + p.hand.length + '枚）— あなたにだけ表示されています。カードを選ぶと確認画面が出ます。';
-    var isResponse = s.phase === 'response';
+    // 防御タイミングで、しかも防御するのが手札を見ている本人のとき
+    var isResponse = s.phase === 'response' && game.actingPlayerIndex() === revealedFor;
     if (s.phase === 'over') {
       prompt.textContent = 'ゲーム終了';
+    } else if (isCpuTurn()) {
+      prompt.textContent = s.phase === 'response'
+        ? 'CPU が防御を考えています…'
+        : 'CPU のターンです。CPU が考えています…（CPU の行動も1つずつ表示されます）';
     } else if (isResponse) {
       prompt.className = 'prompt response';
       prompt.textContent = '⚠ 防御タイミング：' + name(s.pending.attacker) + 'の攻撃（' + s.pending.damage + 'ダメージ）！ ' +
-        '防御・カウンターのカードを1枚まで使えます（残りAP ' + p.ap + '）。使わないなら「防御しない」。時間制限はありません。';
+        '防御・カウンターのカードを1枚まで使えます（前のターンの残りAP ' + p.ap + ' を消費。足りなければ防御できません）。使わないなら「防御しない」。時間制限はありません。';
     } else {
       prompt.textContent = 'あなたのターン：カードを選ぶ／中央サーバーにアクセス。終わったら「ターン終了」。残ったAPは相手のターン中の防御に使えます。';
     }
@@ -377,10 +435,10 @@ SBC.UI = (function () {
       return;
     }
 
-    // カバー（画面の受け渡し）：イベントを最後まで見終えてから出す
+    // カバー（画面の受け渡し）：2人対戦のときだけ。イベントを最後まで見終えてから出す
     var acting = game.actingPlayerIndex();
-    if (idle && revealedFor !== null && revealedFor !== acting) revealedFor = null;
-    var covered = idle && revealedFor === null;
+    if (mode === 'pvp' && idle && revealedFor !== null && revealedFor !== acting) revealedFor = null;
+    var covered = mode === 'pvp' && idle && revealedFor === null;
     $('cover').classList.toggle('hidden', !covered);
     if (!covered) return;
 
@@ -430,7 +488,7 @@ SBC.UI = (function () {
       rows = [
         ['カード名', def.name],
         ['種類', SBC.CARD_TYPES[def.type].label],
-        ['消費AP', def.ap + '（いまのAP ' + p.ap + (why ? '' : ' → 使用後 ' + (p.ap - def.ap)) + '）'],
+        ['消費AP', def.ap + (s.phase === 'response' ? '（前のターンの残りAP ' : '（いまのAP ') + p.ap + (why ? '' : ' → 使用後 ' + (p.ap - def.ap)) + '）'],
         ['効果', def.text],
         ['使用対象', SBC.Describe.targetText(ctx.cardId, revealedFor)],
         ['使えるとき', SBC.CARD_TIMINGS[def.timing]],
@@ -596,16 +654,16 @@ SBC.UI = (function () {
     $('speed').addEventListener('change', function () { pb.setSpeed(this.value); render(); });
     $('btn-rules').addEventListener('click', function () { $('rules-modal').classList.remove('hidden'); });
     $('btn-rules-close').addEventListener('click', function () { $('rules-modal').classList.add('hidden'); });
-    $('btn-rematch').addEventListener('click', function () {
-      game.reset();
-      pb.reset();
-      revealedFor = null; coverFrom = 0;
-      closeConfirm();
-      render();
-    });
+    $('btn-rematch').addEventListener('click', function () { startGame(mode); });
+    $('btn-to-mode').addEventListener('click', function () { openModeSelect(false); });
+    $('btn-mode').addEventListener('click', function () { openModeSelect(game.state.phase !== 'over'); });
+    $('btn-mode-cancel').addEventListener('click', function () { $('mode').classList.add('hidden'); });
+    $('btn-mode-cpu').addEventListener('click', function () { startGame('cpu'); });
+    $('btn-mode-pvp').addEventListener('click', function () { startGame('pvp'); });
     $('central-server').innerHTML = serverSvg(90, 96, true);
     $('central-server').style.color = 'var(--cyan)';
     render();
+    openModeSelect(false); // 最初にモードを選ぶ
   }
 
   return { init: init, getGame: function () { return game; }, getPlayback: function () { return pb; } };

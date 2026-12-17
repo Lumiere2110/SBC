@@ -145,6 +145,32 @@ test('防御側のAPが0なら防御カードは使えない', () => {
   assert.match(g.checkCard(1, 0), /AP/);
 });
 
+test('防御は前のターンの残りAPを消費し、足りなければ防御できない', () => {
+  // プレイヤー2が自分のターンでAPを4使い、2残してターン終了
+  const g = setup(['basic_attack'], ['basic_attack', 'basic_attack', 'firewall', 'counter_program']);
+  g.state.current = 1; g.state.players[1].ap = 6;
+  g.playCard(0); g.pass(); g.playCard(0); g.pass();
+  assert.strictEqual(g.state.players[1].ap, 2);
+  g.state.deck.push('backup');
+  g.endTurn();
+  assert.strictEqual(g.state.players[1].ap, 2);       // ターンが終わっても残りAPはそのまま
+  // プレイヤー1の攻撃に、残りAP2でファイアウォール
+  g.state.players[0].hand = ['basic_attack', 'basic_attack'];
+  g.playCard(0);
+  g.playCard(0);                                       // ファイアウォール
+  assert.strictEqual(g.state.players[1].ap, 0);       // 残りAPを消費
+  // 2回目の攻撃：残りAP0なので反撃プログラムは使えない
+  g.playCard(0);
+  const why = g.checkCard(1, 0);
+  assert.match(why, /前のターンの残りAP 0/);
+  assert.strictEqual(g.playCard(0).ok, false);
+  g.pass();
+  // 次の自分のターンは6にリセット（加算ではない）
+  g.state.deck.push('backup');
+  g.endTurn();
+  assert.strictEqual(g.state.players[1].ap, 6);
+});
+
 console.log('[6] 中央サーバーからのカード取得');
 test('アクセス：AP-2で1枚取得、山札が1枚減る、取得イベントは取得者付き', () => {
   const g = setup([], []);
@@ -343,7 +369,71 @@ test('取得したカード名は本人にしか見えない', () => {
   assert.ok(!SBC.Describe.logLines(ev, null).join().includes(name));
 });
 
-console.log('[10] ランダム対戦を最後まで回す（エラーが出ないか）');
+console.log('[10] CPU');
+require(path.join(__dirname, '..', 'js', 'ai.js'));
+// CPU に1手ずつ決めさせて最後まで進める。どちらのプレイヤーを CPU にするかは cpu 関数で決める
+function playOut(g, chooser) {
+  for (let step = 0; step < 3000 && g.state.phase !== 'over'; step++) {
+    const me = g.actingPlayerIndex();
+    const r = SBC.AI.perform(g, chooser(g, me));
+    assert.ok(r.ok, 'CPU の行動が失敗: ' + r.reason);
+  }
+}
+test('CPU どうしで300試合：行動はすべて成功し、必ず決着する', () => {
+  for (let n = 0; n < 300; n++) {
+    const g = new SBC.Game();
+    playOut(g, (gg, me) => SBC.AI.decide(gg, me));
+    assert.strictEqual(g.state.phase, 'over');
+  }
+});
+test('攻撃を受けたら反撃プログラム → ファイアウォール → 防御しない の順で選ぶ', () => {
+  let g = setup(['basic_attack'], ['firewall', 'counter_program']);
+  g.state.players[1].ap = 2; g.playCard(0);
+  assert.deepStrictEqual(SBC.AI.decide(g, 1), { type: 'play', handIndex: 1 });
+  g = setup(['basic_attack'], ['backup', 'firewall']);
+  g.state.players[1].ap = 2; g.playCard(0);
+  assert.deepStrictEqual(SBC.AI.decide(g, 1), { type: 'play', handIndex: 1 });
+  g = setup(['basic_attack'], ['firewall']);
+  g.state.players[1].ap = 0; g.playCard(0);
+  assert.deepStrictEqual(SBC.AI.decide(g, 1), { type: 'pass' });
+});
+test('倒せるときは防御用のAPを残さずに攻撃する', () => {
+  const g = setup([], ['basic_attack', 'counter_program']);
+  g.state.current = 1; g.state.players[1].ap = 2; g.state.players[0].hp = 2;
+  assert.deepStrictEqual(SBC.AI.decide(g, 1), { type: 'play', handIndex: 0 });
+});
+test('倒せないときは、反撃プログラム用にAPを2残す', () => {
+  const g = setup([], ['basic_attack', 'counter_program']);
+  g.state.current = 1; g.state.players[1].ap = 2;
+  assert.deepStrictEqual(SBC.AI.decide(g, 1), { type: 'end' });
+});
+test('CPU は相手の手札を見ない（相手の手札が変わっても同じ行動）', () => {
+  for (let n = 0; n < 200; n++) {
+    const g = new SBC.Game();
+    g.state.current = 1; g.state.players[1].ap = 6;
+    const a = SBC.AI.decide(g, 1);
+    g.state.players[0].hand = ['counter_program', 'counter_program', 'firewall'];
+    assert.deepStrictEqual(SBC.AI.decide(g, 1), a);
+  }
+});
+test('CPU はランダムに動く相手に大きく勝ち越す', () => {
+  let win = 0;
+  for (let n = 0; n < 300; n++) {
+    const g = new SBC.Game();
+    playOut(g, (gg, me) => {
+      if (me === 1) return SBC.AI.decide(gg, me);
+      const p = gg.state.players[me];
+      const ok = p.hand.map((_, k) => k).filter((k) => gg.checkCard(me, k) === null);
+      if (gg.state.phase === 'response') return ok.length && Math.random() < 0.5 ? { type: 'play', handIndex: ok[0] } : { type: 'pass' };
+      if (ok.length && Math.random() < 0.7) return { type: 'play', handIndex: ok[Math.floor(Math.random() * ok.length)] };
+      return { type: 'end' };
+    });
+    if (g.state.winner === 1) win++;
+  }
+  assert.ok(win > 200, 'CPU の勝ち数 ' + win + ' / 300');
+});
+
+console.log('[11] ランダム対戦を最後まで回す（エラーが出ないか）');
 test('ランダムに1000試合', () => {
   for (let n = 0; n < 1000; n++) {
     const g = new SBC.Game();

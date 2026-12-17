@@ -19,6 +19,7 @@
       <option value="fast">高速（短い待ち時間）</option>
     </select>
   </label>
+  <button id="btn-mode" class="btn btn-ghost" type="button" title="対戦モードを選び直す（いまの対戦は終了します）">モード: <span id="mode-label"></span></button>
   <button id="btn-rules" class="btn btn-ghost" type="button">ルール</button>
 </header>
 
@@ -121,12 +122,28 @@
   </div>
 </div>
 
+<!-- ===== 対戦モードの選択 ===== -->
+<div id="mode" class="overlay hidden">
+  <div class="overlay-box mode-box">
+    <div class="result-title" style="color:var(--cyan)">SBC</div>
+    <p>サイバーセキュリティ・カードバトル — 対戦モードを選んでください</p>
+    <div class="mode-buttons">
+      <button id="btn-mode-cpu" class="btn mode-btn" type="button"><b>CPU対戦</b><span>あなた（プレイヤー1・先攻）対 CPU。<br>CPU の手札は見えません。</span></button>
+      <button id="btn-mode-pvp" class="btn mode-btn" type="button"><b>2人対戦</b><span>1台のパソコンで交代しながら遊びます。<br>手番が変わるたびに画面を受け渡します。</span></button>
+    </div>
+    <div id="mode-cancel-wrap"><button id="btn-mode-cancel" class="btn" type="button">いまの対戦に戻る</button></div>
+  </div>
+</div>
+
 <!-- ===== 勝敗画面 ===== -->
 <div id="result" class="overlay hidden">
   <div class="overlay-box result-box">
     <div id="result-title" class="result-title"></div>
     <div id="result-detail" class="result-detail"></div>
-    <button id="btn-rematch" class="btn btn-big" type="button">再戦する</button>
+    <div class="confirm-buttons">
+      <button id="btn-to-mode" class="btn btn-big" type="button">モード選択へ</button>
+      <button id="btn-rematch" class="btn btn-big btn-go" type="button">同じモードで再戦する</button>
+    </div>
   </div>
 </div>
 
@@ -144,6 +161,8 @@
 <!-- 演出（イベントの説明文と再生） -->
 <script src="js/describe.js"></script>
 <script src="js/playback.js"></script>
+<!-- CPU の考え方 -->
+<script src="js/ai.js"></script>
 <!-- 画面表示 -->
 <script src="js/ui.js"></script>
 
