@@ -260,6 +260,31 @@ SBC.Effects = {
     }
   },
 
+  // 情報カード：データベースへ特殊情報として保存する
+  store_intel: {
+    canUse: function (game, player) {
+      if (game.state.central.savedInfo[player.index].length >= SBC.Config.MAX_SAVED_INFO) {
+        return 'データベースの保存枠がいっぱいです（最大' + SBC.Config.MAX_SAVED_INFO + '件・情報分析室で分析してください）';
+      }
+      return null;
+    },
+    apply: function (game, player) {
+      var c = game.state.central;
+      var item = {
+        uid: c.nextInfoId++,
+        label: '機密データ #' + (c.nextInfoId - 1),
+        detail: '情報カードから保存した機密情報（情報分析室で分析可能）'
+      };
+      c.savedInfo[player.index].push(item);
+      game.emit({
+        type: 'infoSaved',
+        player: player.index,
+        label: item.label,
+        savedCount: c.savedInfo[player.index].length
+      });
+    }
+  },
+
   // カード取得：中央サーバーから引く
   draw: {
     canUse: function (game) {

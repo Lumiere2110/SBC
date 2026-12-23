@@ -24,6 +24,7 @@ SBC.Player = {
       waf: 0,                             // WAFで待機中のダメージ軽減量（SQLi完全防御）
       overload: 0,                        // DDoSによる次ターン開始時のAP減少量
       authLeaked: false,                  // フィッシングによる認証流出（次の相手サーバー攻撃+2）
+      weaknessFound: false,               // 情報分析室で暴いた弱点（次の自分のサーバー攻撃+2＆FW貫通）
       inbox: [],                          // 受信トレイ（メールの配列）
       intel: []                           // 取得した有力情報（本人だけ閲覧可能）
     };

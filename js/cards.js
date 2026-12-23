@@ -148,6 +148,14 @@ SBC.CARD_DEFS = [
     real: 'メールヘッダー・送信元認証（SPF/DKIM/DMARC）・サンドボックス解析で、開く前に危険を見抜く対策です。'
   },
   {
+    id: 'intel_card', name: '情報カード', type: 'special', ap: 1,
+    effect: { kind: 'store_intel' }, timing: 'main', count: 0,
+    targetScope: 'central',
+    target: 'CENTRAL SERVER（データベースへ保存／情報分析室で分析）', verb: 'DBに保存する',
+    text: 'データベースから取得する機密データ。そのまま使うとDBへ特殊情報として保存でき、情報分析室（AP2）で分析すると相手の防御暴露＆次の攻撃+2・FW貫通！',
+    real: 'ログ断片や構成情報などのインテリジェンスデータ。単体でも保管価値があり、分析することで攻撃や防御の決定打になります。'
+  },
+  {
     id: 'acquire', name: 'カード取得', type: 'special', ap: 2,
     effect: { kind: 'draw', amount: 1 }, timing: 'main', count: 4,
     targetScope: 'central',

@@ -73,13 +73,13 @@ button { font: inherit; }
 .turn-indicator .who { padding: 4px 16px; border-radius: 20px; border: 2px solid currentColor; box-shadow: 0 0 14px currentColor; }
 .turn-indicator .num { color: var(--muted); font-size: 14px; margin-right: 10px; }
 
-/* ---------- 盤面 ---------- */
+/* ---------- 盤面（ボードゲーム配置） ---------- */
 .board {
   flex: 1;
   display: grid;
-  grid-template-columns: 1fr minmax(280px, 340px) 1fr;
+  grid-template-columns: minmax(270px, 1fr) minmax(380px, 470px) minmax(270px, 1fr);
   gap: 12px;
-  padding: 12px;
+  padding: 10px 12px;
   min-height: 0;
 }
 .player-panel, .center-panel {
@@ -117,6 +117,20 @@ button { font: inherit; }
 .shield.waf { border-color: var(--cyan); color: #a5f3fc; background: rgba(34, 211, 238, .12); }
 .shield.warn { border-color: var(--danger); color: #ffb3c1; background: rgba(255, 77, 109, .14); }
 .shield.overload { border-color: var(--special); color: #fde68a; background: rgba(250, 204, 21, .12); }
+.shield.weak { border-color: var(--counter); color: #e9d5ff; background: rgba(192, 132, 252, .16); }
+
+/* ---------- ネットワーク領域（プレイヤー盤面内） ---------- */
+.network-zone {
+  margin: 6px 0; padding: 6px 8px; border-radius: 8px;
+  border: 1px solid rgba(34, 211, 238, .35);
+  background: linear-gradient(90deg, rgba(34, 211, 238, .08), rgba(59, 130, 246, .06));
+}
+.network-head {
+  display: flex; justify-content: space-between; align-items: center;
+  font-size: 11px; font-weight: bold; color: var(--cyan); letter-spacing: .04em;
+}
+.network-sub { font-size: 10px; font-weight: normal; color: var(--muted); }
+.zone-box-label { font-size: 10px; color: var(--muted); text-transform: uppercase; letter-spacing: .06em; margin-bottom: 2px; }
 
 /* ---------- 受信トレイ・取得情報 ---------- */
 .inbox-box {
@@ -211,17 +225,53 @@ button { font: inherit; }
 .chip { font-size: 11px; padding: 2px 7px; border-radius: 10px; border: 1px solid var(--tc); color: var(--tc); }
 .empty { font-size: 12px; color: var(--muted); }
 
-/* ---------- 中央サーバー ---------- */
-.center-panel { display: flex; flex-direction: column; align-items: center; gap: 6px; text-align: center; min-height: 0; }
-.center-panel h2 { margin: 0; font-size: 16px; color: var(--special); text-shadow: 0 0 8px var(--special); }
-.center-panel h3 { margin: 4px 0 0; font-size: 13px; color: var(--muted); align-self: flex-start; }
-.central-server svg { filter: drop-shadow(0 0 12px var(--cyan)); }
+/* ---------- CENTRAL SERVER（共有施設ボード） ---------- */
+.center-panel { display: flex; flex-direction: column; align-items: stretch; gap: 6px; text-align: left; min-height: 0; }
+.central-header {
+  display: flex; align-items: center; gap: 10px;
+  padding-bottom: 6px; border-bottom: 1px solid var(--line);
+}
+.central-head-meta { flex: 1; }
+.central-head-meta h2 { margin: 0; font-size: 17px; letter-spacing: .08em; color: var(--special); text-shadow: 0 0 8px var(--special); }
+.central-sub { font-size: 11px; color: var(--muted); }
+.center-panel h3 { margin: 2px 0 0; font-size: 12px; color: var(--muted); }
+.central-server svg { filter: drop-shadow(0 0 10px var(--cyan)); display: block; }
 .led { animation: blink 1.6s infinite; }
 .led:nth-child(2n) { animation-delay: .5s; }
 .led:nth-child(3n) { animation-delay: 1s; }
 @keyframes blink { 50% { opacity: .25; } }
-.deck-info { font-size: 14px; }
-.deck-info strong { font-size: 22px; color: var(--special); }
+.deck-info { font-size: 12px; margin-top: 2px; }
+.deck-info strong { font-size: 17px; color: var(--special); }
+.central-status { display: flex; flex-wrap: wrap; gap: 4px; }
+.cstat {
+  font-size: 10px; padding: 2px 6px; border-radius: 6px;
+  border: 1px solid var(--line); background: rgba(34, 211, 238, .08); color: #bfefff;
+}
+.cstat.trap { border-color: var(--special); color: #fde68a; background: rgba(250, 204, 21, .12); }
+.cstat.def { border-color: var(--green); color: #bbf7d0; background: rgba(74, 222, 128, .12); }
+.cstat.db { border-color: var(--counter); color: #e9d5ff; background: rgba(192, 132, 252, .12); }
+.central-rooms {
+  display: grid; grid-template-columns: 1fr 1fr; gap: 6px;
+}
+.room-card {
+  border: 1px solid var(--line); border-radius: 8px;
+  background: rgba(5, 16, 32, .85); padding: 6px 7px;
+  display: flex; flex-direction: column; gap: 4px;
+  transition: border-color .15s, box-shadow .15s;
+}
+.room-card.room-active { border-color: var(--special); box-shadow: 0 0 14px rgba(250, 204, 21, .45); }
+.room-title { font-size: 12px; font-weight: bold; color: var(--cyan); display: flex; align-items: center; gap: 4px; }
+.room-actions { display: flex; flex-direction: column; gap: 3px; }
+.room-btn {
+  display: flex; justify-content: space-between; align-items: center; gap: 4px;
+  width: 100%; padding: 4px 6px; border-radius: 5px; font-size: 11px; text-align: left;
+  border: 1px solid rgba(80, 200, 255, .32); background: rgba(34, 211, 238, .09); color: var(--text);
+  cursor: pointer; transition: background .12s, border-color .12s;
+}
+.room-btn:hover:not(:disabled) { background: rgba(34, 211, 238, .24); border-color: var(--cyan); }
+.room-btn:disabled { opacity: .4; cursor: not-allowed; }
+.room-btn.btn-dim { opacity: .62; border-style: dashed; }
+.room-ap { font-size: 10px; font-weight: bold; color: #1a1400; background: var(--special); padding: 0 5px; border-radius: 6px; flex-shrink: 0; }
 .log {
   width: 100%; flex: 1 1 0; min-height: 70px; overflow-y: auto;
   margin: 0; padding: 6px 8px 6px 26px;

@@ -6,7 +6,7 @@ const path = require('path');
 const assert = require('assert');
 
 // ブラウザと同じ順番で読み込む
-['config', 'cards', 'player', 'hp', 'ap', 'deck', 'mail', 'effects', 'turn', 'victory', 'game']
+['config', 'cards', 'player', 'hp', 'ap', 'deck', 'mail', 'central', 'effects', 'turn', 'victory', 'game']
   .forEach((f) => require(path.join(__dirname, '..', 'js', f + '.js')));
 const SBC = globalThis.SBC;
 
@@ -637,6 +637,97 @@ test('すべての新イベントに説明文がある', () => {
     assert.ok(SBC.Describe.lines(e, 0).length > 0, e.type);
     assert.ok(SBC.Describe.lines(e, 1).length > 0, e.type);
     assert.ok(SBC.Describe.title(e) !== e.type, e.type);
+  });
+});
+
+console.log('[13] ボードゲーム要素：CENTRAL SERVER（4施設・ハニーポット・過去ログ調査・カード交換）');
+test('データベース：情報カード取得(AP2)・相手調査(AP2)・特殊情報保存(AP2)', () => {
+  const g = setup([], ['firewall']);
+  g.state.players[1].shield = 2;
+  assert.strictEqual(g.centralAction('db_get_info').ok, true);
+  assert.strictEqual(g.state.players[0].ap, 4);
+  assert.ok(g.state.players[0].hand.includes('intel_card'));
+  assert.strictEqual(g.centralAction('db_investigate').ok, true);
+  assert.strictEqual(g.state.players[0].ap, 2);
+  assert.ok(g.state.players[0].intel[0].includes('FW待機'));
+  assert.strictEqual(g.centralAction('db_save_special').ok, true);
+  assert.strictEqual(g.state.players[0].ap, 0);
+  assert.strictEqual(g.state.central.savedInfo[0].length, 2); // 調査データ＋保存データ
+});
+test('カード保管庫：カードを引く(AP2)・特定種類を検索(AP2)・不要カード交換(AP2)', () => {
+  const g = setup(['mail_scan'], []);
+  assert.strictEqual(g.centralAction('vault_search', { cardType: 'defense' }).ok, true);
+  assert.strictEqual(g.state.players[0].ap, 4);
+  const searched = g.state.players[0].hand[1];
+  assert.strictEqual(SBC.CARDS[searched].type, 'defense');
+  const handCountBefore = g.state.players[0].hand.length;
+  assert.strictEqual(g.centralAction('vault_exchange', { handIndex: 0 }).ok, true);
+  assert.strictEqual(g.state.players[0].ap, 2);
+  assert.strictEqual(g.state.players[0].hand.length, handCountBefore);
+});
+test('情報分析室：情報分析で弱点特定(+2＆FW貫通)・過去ログ調査(AP2)・攻撃痕跡解析(AP2)', () => {
+  const g = setup(['brute_force'], ['firewall', 'summon_pc']);
+  g.endTurn(); // P2ターン
+  g.playCard(0); // P2がFW展開
+  g.playCard(0, { mode: 'add' }); // P2がPC召喚
+  g.endTurn(); // P1ターン（AP 6）
+  // 過去ログ調査（AP2）でP2の隠れた行動を暴く
+  assert.strictEqual(g.centralAction('analysis_logs').ok, true);
+  assert.strictEqual(g.state.players[0].ap, 4);
+  assert.ok(g.state.players[0].intel[0].includes('PC召喚・入替'));
+  // データベースで情報カード取得(AP2) → 次ターン情報分析室で分析(AP2) → 弱点特定でFW貫通＋2ダメージ
+  assert.strictEqual(g.centralAction('db_get_info').ok, true);
+  g.endTurn(); g.endTurn();
+  assert.strictEqual(g.centralAction('analysis_intel').ok, true);
+  assert.strictEqual(g.state.players[0].weaknessFound, true);
+  // ブルートフォース(2) + 弱点特定(+2＆FW貫通) = 4ダメージ！
+  g.playCard(0, { targetType: 'server' }); g.pass();
+  assert.strictEqual(g.state.players[1].hp, 6);
+  // 攻撃痕跡の調査(AP2)でFW+1＆DB保存
+  assert.strictEqual(g.centralAction('analysis_traces').ok, true);
+  assert.strictEqual(g.state.players[0].shield, 1);
+});
+test('セキュリティ管理室：ハニーポット設置で相手の施設アクセスを監視検知＆AP-1／不正アクセス検知で無力化／中央防御強化で調査ブロック', () => {
+  const g = setup([], []);
+  // P1がハニーポット設置(AP2)＆中央防御強化(AP2)
+  assert.strictEqual(g.centralAction('sec_honeypot').ok, true);
+  assert.strictEqual(g.centralAction('sec_fortify').ok, true);
+  assert.strictEqual(g.state.central.honeypots[0], 1);
+  assert.strictEqual(g.state.central.defense[0], 1);
+  g.endTurn(); // P2ターン（AP6）
+  // P2がデータベース調査(AP2)を試みる → P1のハニーポット発動(AP-1＆P1へ通知)＋P1の中央防御で調査ブロック！
+  assert.strictEqual(g.centralAction('db_investigate').ok, true);
+  assert.strictEqual(g.state.players[1].ap, 3); // 6 - 2(調査) - 1(ハニーポット)
+  assert.strictEqual(g.state.central.honeypots[0], 0);
+  assert.strictEqual(g.state.central.defense[0], 0);
+  assert.ok(g.state.players[0].intel[0].includes('ハニーポット検知'));
+  // P1が再度ハニーポットを設置 → P2が「不正アクセス検知」で安全に無力化＆履歴確認
+  g.endTurn();
+  assert.strictEqual(g.centralAction('sec_honeypot').ok, true);
+  g.endTurn();
+  assert.strictEqual(g.centralAction('sec_detect').ok, true);
+  assert.strictEqual(g.state.central.honeypots[0], 0);
+  assert.strictEqual(g.state.players[1].ap, 4); // 罠解除時はAPペナルティを受けない
+});
+test('すべてのCENTRAL SERVERイベントに説明文がある', () => {
+  const g = setup(['brute_force'], ['firewall']);
+  g.centralAction('sec_honeypot');
+  g.centralAction('sec_fortify');
+  g.centralAction('db_get_info');
+  g.endTurn();
+  g.centralAction('db_investigate');
+  g.centralAction('sec_detect');
+  g.endTurn();
+  g.centralAction('analysis_intel');
+  g.centralAction('analysis_logs');
+  g.centralAction('analysis_traces');
+  g.endTurn();
+  g.centralAction('vault_search', { cardType: 'attack' });
+  g.centralAction('vault_exchange', { handIndex: 0 });
+  g.state.events.forEach((e) => {
+    assert.ok(SBC.Describe.lines(e, 0).length > 0, e.type);
+    assert.ok(SBC.Describe.lines(e, 1).length > 0, e.type);
+    assert.ok(SBC.Describe.title(e, 0) !== e.type, e.type);
   });
 });
 

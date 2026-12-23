@@ -94,10 +94,15 @@ SBC.AI = (function () {
     // 1. 倒せるならAPを残さずにサーバー攻撃する（相手の非公開FW/WAFは見ない）
     var finisher = findCard(game, me, function (d) {
       if (d.effect.kind !== 'attack') return false;
-      var dmg = d.effect.damage + (SBC.Player.hasHijackedPc(enemy) ? (d.effect.ransomBonus || 1) : 0) + (enemy.authLeaked ? 2 : 0);
+      var dmg = d.effect.damage + (SBC.Player.hasHijackedPc(enemy) ? (d.effect.ransomBonus || 1) : 0) + (enemy.authLeaked ? 2 : 0) + (self.weaknessFound ? 2 : 0);
       return dmg >= enemy.hp;
     }, { targetType: 'server' });
     if (finisher >= 0) return { type: 'play', handIndex: finisher };
+
+    // 1.5 情報カードやDB保存済み情報があり、弱点未特定なら情報分析室で分析する
+    if (!self.weaknessFound && spare(2) && game.checkCentralAction(me, 'analysis_intel') === null) {
+      return { type: 'central', actionId: 'analysis_intel' };
+    }
 
     // 2. 乗っ取られたPCがあれば EDR または PC入替で修復・廃棄する
     var hijacked = SBC.Player.hijackedPcIndices(self);
@@ -147,12 +152,22 @@ SBC.AI = (function () {
     var mailAtk = findCard(game, me, function (d) { return d.effect.kind === 'send_mail' && spare(d.ap); });
     if (mailAtk >= 0) return { type: 'play', handIndex: mailAtk };
 
-    // 9. 攻撃カードがない・手札が少ないときはカードを補充
+    // 9. 攻撃カードがない・手札が少ないときはカード保管庫（検索／補充）やセキュリティ管理室を使う
     var noAttack = !has(game, me, 'attack');
+    if (noAttack && s.deck.length > 0 && spare(2)) {
+      if (game.checkCentralAction(me, 'vault_search', { cardType: 'attack' }) === null) {
+        return { type: 'central', actionId: 'vault_search', opts: { cardType: 'attack' } };
+      }
+    }
     if ((noAttack || self.hand.length <= 3) && s.deck.length > 0) {
       var draw = findCard(game, me, function (d) { return d.effect.kind === 'draw' && spare(d.ap); });
       if (draw >= 0) return { type: 'play', handIndex: draw };
       if (game.checkAccess(me) === null && spare(SBC.Config.ACCESS_COST)) return { type: 'access' };
+    }
+
+    // 9.5 余裕があればセキュリティ管理室でハニーポット設置や中央防御強化
+    if (spare(2) && s.central.honeypots[me] === 0 && game.checkCentralAction(me, 'sec_honeypot') === null) {
+      return { type: 'central', actionId: 'sec_honeypot' };
     }
 
     // 10. 少しでもHPが減っていて余裕があれば回復
@@ -185,6 +200,7 @@ SBC.AI = (function () {
       case 'play': return game.playCard(action.handIndex, action.target);
       case 'openMail': return game.openMail(action.mailUid);
       case 'deleteMail': return game.deleteMail(action.mailUid);
+      case 'central': return game.centralAction(action.actionId, action.opts);
       case 'access': return game.accessServer();
       case 'pass': return game.pass();
       default: return game.endTurn();

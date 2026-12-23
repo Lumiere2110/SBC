@@ -14,7 +14,11 @@ SBC.Config = {
   MAX_PCS: 3,           // 所持できるPCの上限（3台 → 最大AP 10）
   MAX_AP: 10,           // APの絶対上限
   AP_PER_TURN: 6,       // 基準となる初期AP（互換性用）
-  ACCESS_COST: 2,       // 中央サーバーへのアクセス（カード取得）に必要なAP
+  ACCESS_COST: 2,       // カード保管庫（カードを引く）のAP
+  FACILITY_COST: 2,     // CENTRAL SERVER各施設アクション（情報取得・過去ログ調査・カード交換・罠設置等）のAP
+  MAX_HONEYPOTS: 2,     // 1プレイヤーが設置できるハニーポットの上限
+  MAX_CENTRAL_DEF: 2,   // 中央サーバー防御強化の上限
+  MAX_SAVED_INFO: 3,    // データベースに保存できる特殊情報の上限
   INITIAL_HAND: 5,      // ゲーム開始時に配る手札の枚数
   RESPONSES_PER_ATTACK: 1, // 攻撃1回に対して使える防御・カウンターの回数
   MAX_INBOX: 4,         // 受信トレイに保持できるメールの最大数

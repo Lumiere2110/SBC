@@ -55,7 +55,10 @@ SBC.UI = (function () {
     counter: 900, damageCalc: 500, hpChange: 1100, heal: 1100, overloadApplied: 700,
     pcSummoned: 800, pcReplaced: 800, pcHijacked: 900, pcCleaned: 800,
     mailArrived: 700, mailSent: 900, mailScanned: 700, mailOpened: 600, mailDeleted: 400,
-    apChange: 700, intelGained: 700, access: 500, draw: 700, pass: 300, turnChange: 400, gameOver: 400
+    apChange: 700, intelGained: 700, access: 500, draw: 700, pass: 300, turnChange: 400, gameOver: 400,
+    centralAccess: 550, honeypotTriggered: 1000, infoCardGained: 700, infoSaved: 700,
+    centralBlocked: 900, cardExchanged: 750, analysisComplete: 900, logsInvestigated: 800,
+    tracesAnalyzed: 800, honeypotPlaced: 750, intrusionDetected: 800, centralFortified: 800
   };
 
   // ---------- 小さな部品 ----------
@@ -277,14 +280,25 @@ SBC.UI = (function () {
     ap.appendChild(pips);
     panel.appendChild(ap);
 
-    // 防御・状態バッジ（相手の待機中FW/WAFは自分の視点からは見えない）
+    // 🌐 ネットワーク領域（PC・サーバーと CENTRAL SERVER を結ぶ境界ゾーン）
     var isSelfView = revealedFor === i;
+    var netZone = el('div', 'network-zone');
+    netZone.id = 'network-' + i;
+    var netHead = el('div', 'network-head');
+    netHead.appendChild(el('span', '', '🌐 ネットワーク領域（NETWORK）'));
+    netHead.appendChild(el('span', 'network-sub', isSelfView ? 'FW・WAFの配置ゾーン' : '境界防御（非公開）'));
+    netZone.appendChild(netHead);
     var badges = el('div', 'status-badges');
     if (isSelfView && p.shield > 0) badges.appendChild(el('span', 'shield', '🛡 FW待機：−' + p.shield));
     if (isSelfView && p.waf > 0) badges.appendChild(el('span', 'shield waf', '🧱 WAF待機：SQLi完全防御／−' + p.waf));
+    if (isSelfView && p.weaknessFound) badges.appendChild(el('span', 'shield weak', '🎯 弱点解析済：次の攻撃+2＆FW貫通'));
     if (p.overload > 0) badges.appendChild(el('span', 'shield overload', '⚡ 過負荷：次ターンAP −' + p.overload));
     if (p.authLeaked) badges.appendChild(el('span', 'shield warn', '🔑 認証流出：次の被攻撃+2＆FW貫通'));
-    if (badges.childNodes.length) panel.appendChild(badges);
+    if (!badges.childNodes.length) {
+      badges.appendChild(el('span', 'empty', isSelfView ? '回線状態：通常（待機防御なし）' : '防御状態は非公開'));
+    }
+    netZone.appendChild(badges);
+    panel.appendChild(netZone);
 
     // 受信トレイ
     var inboxBox = el('div', 'inbox-box');
@@ -354,15 +368,47 @@ SBC.UI = (function () {
 
   function renderCenter(v) {
     $('deck-count').textContent = v.deck;
-    var btn = $('btn-access');
-    btn.textContent = 'アクセスしてカードを1枚取得（AP ' + SBC.Config.ACCESS_COST + '）';
-    var canClick = isIdle() && revealedFor !== null && game.state.phase === 'main' && revealedFor === game.state.current;
-    btn.disabled = !canClick;
-    var why = canClick ? game.checkAccess(revealedFor) : null;
-    btn.classList.toggle('btn-dim', !!why);
-    btn.title = why ? 'クリックして理由を確認：' + why : 'AP' + SBC.Config.ACCESS_COST + 'でカードを1枚取得（確認画面が開きます）';
     var ev = currentLiveEvent();
-    $('central-server').classList.toggle('active', !!ev && !SBC.Describe.isHidden(ev, revealedFor) && (ev.type === 'access' || ev.type === 'draw'));
+    var evVisible = !!ev && !SBC.Describe.isHidden(ev, revealedFor);
+    $('central-server').classList.toggle('active', evVisible && (ev.type === 'access' || ev.type === 'draw' || ev.type === 'centralAccess' || ev.type === 'honeypotTriggered'));
+
+    // 自分のCENTRAL SERVER設置状況（ハニーポット・中央防御・DB保存情報・攻撃痕跡）
+    var st = $('central-status');
+    st.innerHTML = '';
+    if (v.central && revealedFor !== null) {
+      var myHp = v.central.honeypots[revealedFor] || 0;
+      var myDef = v.central.defense[revealedFor] || 0;
+      var myDb = (v.central.savedInfo[revealedFor] || []).length;
+      st.appendChild(el('span', 'cstat db', '🗄 DB保存：' + myDb + '/' + SBC.Config.MAX_SAVED_INFO));
+      st.appendChild(el('span', 'cstat trap', '🍯 ハニーポット：' + myHp + '/' + SBC.Config.MAX_HONEYPOTS));
+      st.appendChild(el('span', 'cstat def', '🛡 中央防御：Lv.' + myDef));
+      st.appendChild(el('span', 'cstat', '🔎 攻撃痕跡：' + v.central.traceCount + '件'));
+    }
+
+    // 4つの共有施設（データベース／カード保管庫／情報分析室／セキュリティ管理室）
+    var roomsEl = $('central-rooms');
+    roomsEl.innerHTML = '';
+    var canClick = isIdle() && revealedFor !== null && game.state.phase === 'main' && revealedFor === game.state.current;
+    SBC.Central.ROOMS.forEach(function (room) {
+      var card = el('div', 'room-card' + (evVisible && ev.roomId === room.id ? ' room-active' : ''));
+      card.id = 'room-' + room.id;
+      card.appendChild(el('div', 'room-title', room.icon + ' ' + room.name));
+      var actWrap = el('div', 'room-actions');
+      room.actions.forEach(function (act) {
+        var btn = el('button', 'room-btn');
+        btn.type = 'button';
+        btn.disabled = !canClick;
+        var why = canClick ? game.checkCentralAction(revealedFor, act.id) : null;
+        if (why) btn.classList.add('btn-dim');
+        btn.title = why ? 'クリックして理由を確認：' + why : act.desc;
+        btn.appendChild(el('span', '', act.label));
+        btn.appendChild(el('span', 'room-ap', 'AP' + act.cost));
+        btn.addEventListener('click', function () { openConfirm({ kind: 'central', actionId: act.id }); });
+        actWrap.appendChild(btn);
+      });
+      card.appendChild(actWrap);
+      roomsEl.appendChild(card);
+    });
   }
 
   // 戦闘ログ
@@ -519,6 +565,18 @@ SBC.UI = (function () {
       case 'apChange': main = (ev.delta >= 0 ? '+' : '−') + Math.abs(ev.delta) + ' AP'; sub = ev.before + '→' + ev.after; break;
       case 'intelGained': main = '🔍 情報'; sub = name(ev.player) + 'が取得'; break;
       case 'access': main = 'AP −' + SBC.Config.ACCESS_COST; sub = '中央サーバー'; break;
+      case 'centralAccess': main = '🏢 ' + ev.roomName; sub = ev.label; break;
+      case 'honeypotTriggered': main = '🍯 検知!'; sub = ev.roomName + '（AP−' + ev.apLost + '）'; break;
+      case 'infoCardGained': main = '🗂 情報'; sub = '情報カード取得'; break;
+      case 'infoSaved': main = '💾 保存'; sub = ev.label; break;
+      case 'centralBlocked': main = '🛡 遮断'; sub = '中央防御が作動'; break;
+      case 'cardExchanged': main = '🔄 交換'; sub = 'カード保管庫'; break;
+      case 'analysisComplete': main = '🔬 分析'; sub = '弱点特定（+2＆FW貫通）'; break;
+      case 'logsInvestigated': main = '📜 調査'; sub = '過去ログ開示'; break;
+      case 'tracesAnalyzed': main = '🔎 痕跡'; sub = 'FW +1＆DB保存'; break;
+      case 'honeypotPlaced': main = '🍯 設置'; sub = 'ハニーポット (' + ev.count + ')'; break;
+      case 'intrusionDetected': main = '📡 検知'; sub = '罠解除 ' + ev.disarmed + '個'; break;
+      case 'centralFortified': main = '🏰 強化'; sub = '中央防御 Lv.' + ev.defenseLevel; break;
       case 'turnChange': main = 'ターン ' + ev.turnNumber; sub = name(ev.to) + 'へ'; break;
       case 'gameOver': main = ev.winner === 'draw' ? '引き分け' : '勝利'; sub = ev.winner === 'draw' ? '' : name(ev.winner); break;
     }
@@ -558,7 +616,11 @@ SBC.UI = (function () {
       var ctx = dragCtx;
       clearDropHighlights();
       if (!ctx) return;
-      openConfirm({ kind: 'card', handIndex: ctx.handIndex, cardId: ctx.cardId, target: targetObj });
+      if (targetObj && targetObj.__centralAction) {
+        openConfirm({ kind: 'central', actionId: targetObj.__centralAction });
+      } else {
+        openConfirm({ kind: 'card', handIndex: ctx.handIndex, cardId: ctx.cardId, target: targetObj });
+      }
     };
   }
 
@@ -578,6 +640,7 @@ SBC.UI = (function () {
       if (def.effect.kind === 'edr') {
         makeDropTarget($('pc-' + me + '-' + s.pending.pcIndex), 'ドロップでPC防御', {});
       } else {
+        makeDropTarget($('network-' + me), 'ドロップで防御・反撃', {});
         makeDropTarget($('server-' + me), 'ドロップで防御・反撃', {});
       }
       return;
@@ -597,7 +660,11 @@ SBC.UI = (function () {
         makeDropTarget($('inbox-' + enemy), 'ドロップ：偽メール送信', { targetType: 'inbox' });
         break;
       case 'self_server':
-        makeDropTarget($('server-' + me), 'ドロップ：サーバーへ適用', {});
+        if (def.effect.kind === 'shield' || def.effect.kind === 'waf') {
+          makeDropTarget($('network-' + me), 'ドロップ：ネットワークへ展開', {});
+        } else {
+          makeDropTarget($('server-' + me), 'ドロップ：サーバーへ適用', {});
+        }
         break;
       case 'self_pc':
         selfP.pcs.forEach(function (pc, idx) {
@@ -624,7 +691,14 @@ SBC.UI = (function () {
         });
         break;
       case 'central':
-        makeDropTarget($('central-server'), 'ドロップ：カード取得', {});
+        if (def.id === 'intel_card') {
+          makeDropTarget($('room-database'), 'ドロップ：DBへ保存（AP1）', {});
+          if (game.checkCentralAction(me, 'analysis_intel') === null) {
+            makeDropTarget($('room-analysis'), 'ドロップ：情報分析（AP2）', { __centralAction: 'analysis_intel' });
+          }
+        } else {
+          makeDropTarget($('room-vault'), 'ドロップ：カード取得', {});
+        }
         break;
     }
   }
@@ -785,10 +859,28 @@ SBC.UI = (function () {
     return opts;
   }
 
+  function buildCentralOptions(actionId, me) {
+    var s = game.state;
+    var selfP = s.players[me];
+    var opts = [];
+    if (actionId === 'vault_search') {
+      ['attack', 'defense', 'special', 'counter'].forEach(function (t) {
+        var cnt = s.deck.filter(function (id) { return SBC.CARDS[id].type === t; }).length;
+        opts.push({ label: SBC.CARD_TYPES[t].label + 'カード（山札 ' + cnt + '枚）', value: { cardType: t } });
+      });
+    } else if (actionId === 'vault_exchange') {
+      selfP.hand.forEach(function (id, idx) {
+        opts.push({ label: (idx + 1) + '. ' + SBC.CARDS[id].name + '（AP' + SBC.CARDS[id].ap + '）を交換', value: { handIndex: idx } });
+      });
+    }
+    return opts;
+  }
+
   function sameTarget(a, b) {
     if (!a && !b) return true;
     if (!a || !b) return false;
-    return a.targetType === b.targetType && a.pcIndex === b.pcIndex && a.mode === b.mode && a.mailUid === b.mailUid;
+    return a.targetType === b.targetType && a.pcIndex === b.pcIndex && a.mode === b.mode &&
+      a.mailUid === b.mailUid && a.cardType === b.cardType && a.handIndex === b.handIndex;
   }
 
   // ---------- 確認画面 ----------
@@ -800,6 +892,10 @@ SBC.UI = (function () {
       var opts = buildTargetOptions(ctx.cardId, revealedFor);
       if (!ctx.target && opts.length > 0) ctx.target = opts[0].value;
       ctx.targetOptions = opts;
+    } else if (ctx.kind === 'central') {
+      var cOpts = buildCentralOptions(ctx.actionId, revealedFor);
+      if (!ctx.target && cOpts.length > 0) ctx.target = cOpts[0].value;
+      ctx.targetOptions = cOpts;
     }
     confirmCtx = ctx;
     renderConfirm();
@@ -848,6 +944,38 @@ SBC.UI = (function () {
         });
         tBox.appendChild(list);
       }
+    } else if (ctx.kind === 'central') {
+      var act = SBC.Central.ACTIONS[ctx.actionId];
+      why = game.checkCentralAction(revealedFor, ctx.actionId, ctx.target);
+      var svC = el('div', 'big-info');
+      svC.innerHTML = serverSvg(86, 102, true);
+      svC.style.color = 'var(--special)';
+      box.appendChild(svC);
+      $('confirm-kind').textContent = 'CENTRAL SERVER：' + act.roomName;
+      rows = [
+        ['施設', act.roomName],
+        ['アクション', act.label],
+        ['消費AP', act.cost + '（いまのAP ' + p.ap + (why ? '' : ' → 使用後 ' + (p.ap - act.cost)) + '）'],
+        ['効果', act.desc],
+        ['山札 / 保存情報', '山札 ' + s.deck.length + '枚 ／ DB保存 ' + s.central.savedInfo[revealedFor].length + '/' + SBC.Config.MAX_SAVED_INFO + '件']
+      ];
+      okLabel = act.label + 'を実行';
+
+      if (ctx.targetOptions && ctx.targetOptions.length > 0) {
+        tBox.classList.remove('hidden');
+        tBox.appendChild(el('div', 'confirm-targets-title', ctx.actionId === 'vault_exchange' ? '交換して山札に戻す手札を選んでください：' : '探すカードの種類を選んでください：'));
+        var cList = el('div', 'target-options');
+        ctx.targetOptions.forEach(function (opt) {
+          var b = el('button', 'target-opt' + (sameTarget(ctx.target, opt.value) ? ' selected' : ''), opt.label);
+          b.type = 'button';
+          b.addEventListener('click', function () {
+            ctx.target = opt.value;
+            renderConfirm();
+          });
+          cList.appendChild(b);
+        });
+        tBox.appendChild(cList);
+      }
     } else {
       why = game.checkAccess(revealedFor);
       var sv = el('div', 'big-info');
@@ -887,6 +1015,8 @@ SBC.UI = (function () {
     if (ctx.kind === 'card') {
       if (game.state.players[revealedFor].hand[ctx.handIndex] !== ctx.cardId) return;
       r = game.playCard(ctx.handIndex, ctx.target);
+    } else if (ctx.kind === 'central') {
+      r = game.centralAction(ctx.actionId, ctx.target);
     } else {
       r = game.accessServer();
     }
@@ -1071,7 +1201,7 @@ SBC.UI = (function () {
       if (!isIdle()) return;
       if (game.pass().ok) pb.sync(); else render();
     });
-    $('btn-access').addEventListener('click', function () { openConfirm({ kind: 'access' }); });
+    if ($('btn-access')) $('btn-access').addEventListener('click', function () { openConfirm({ kind: 'central', actionId: 'vault_draw' }); });
     $('btn-confirm-ok').addEventListener('click', runConfirm);
     $('btn-confirm-cancel').addEventListener('click', closeConfirm);
     $('btn-mail-close').addEventListener('click', closeMailModal);
@@ -1106,7 +1236,7 @@ SBC.UI = (function () {
         $('mode').classList.add('hidden'); syncPause(); render();
       }
     });
-    $('central-server').innerHTML = serverSvg(84, 90, true);
+    $('central-server').innerHTML = serverSvg(54, 62, true);
     $('central-server').style.color = 'var(--cyan)';
     render();
     openModeSelect(false);

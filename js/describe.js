@@ -72,6 +72,16 @@ SBC.Describe = (function () {
       case 'mailOpened':
       case 'mailDeleted':
       case 'apChange':
+      case 'centralAccess':
+      case 'infoCardGained':
+      case 'infoSaved':
+      case 'cardExchanged':
+      case 'analysisComplete':
+      case 'logsInvestigated':
+      case 'tracesAnalyzed':
+      case 'honeypotPlaced':
+      case 'intrusionDetected':
+      case 'centralFortified':
         return ev.player === opp;
       case 'mailSent':
         // 相手が送ったフィッシング／ソーシャルエンジニアリングは非公開
@@ -114,7 +124,19 @@ SBC.Describe = (function () {
       case 'apChange': return 'APの変化';
       case 'intelGained': return '有力な情報を取得';
       case 'access': return '中央サーバーにアクセス';
-      case 'draw': return 'カード取得';
+      case 'centralAccess': return 'CENTRAL SERVER：' + ev.roomName;
+      case 'honeypotTriggered': return '⚠ ハニーポット検知！';
+      case 'infoCardGained': return '情報カードを取得';
+      case 'infoSaved': return '特殊情報をDBに保存';
+      case 'centralBlocked': return '中央サーバー防御が作動';
+      case 'cardExchanged': return 'カード保管庫：カード交換';
+      case 'analysisComplete': return '情報分析が完了';
+      case 'logsInvestigated': return '過去ログ調査の結果';
+      case 'tracesAnalyzed': return '攻撃の痕跡を解析';
+      case 'honeypotPlaced': return 'ハニーポットを設置';
+      case 'intrusionDetected': return '不正アクセス検知の結果';
+      case 'centralFortified': return '中央サーバー防御を強化';
+      case 'draw': return ev.searchType ? '特定カードを検索取得' : 'カード取得';
       case 'turnChange': return 'ターン交代';
       case 'gameOver': return '決着';
     }
@@ -315,9 +337,77 @@ SBC.Describe = (function () {
         L.push('消費AP：' + SBC.Config.ACCESS_COST + '（AP ' + ev.apBefore + ' → ' + ev.apAfter + '）');
         L.push('効果：山札からカードを1枚取得します。');
         break;
+      case 'centralAccess':
+        L.push(name(ev.player) + 'が CENTRAL SERVER の【' + ev.roomName + '】で「' + ev.label + '」を実行しました。');
+        L.push('消費AP：' + (ev.apBefore - ev.apAfter) + '（AP ' + ev.apBefore + ' → ' + ev.apAfter + '）');
+        break;
+      case 'honeypotTriggered':
+        L.push('⚠ ' + name(ev.owner) + 'が設置していたハニーポットが作動しました！');
+        L.push(name(ev.intruder) + 'の【' + ev.roomName + '】での「' + ev.actionLabel + '」アクセスを検知！');
+        if (ev.apLost > 0) L.push('監視トラップにより ' + name(ev.intruder) + ' のAPが −' + ev.apLost + ' されました。');
+        break;
+      case 'infoCardGained':
+        L.push(name(ev.player) + 'がデータベースから『情報カード』を1枚取得しました。');
+        L.push('手札からDBへ保存したり、情報分析室（AP2）で分析して強力な弱点特定に使えます。');
+        break;
+      case 'infoSaved':
+        L.push(name(ev.player) + 'がデータベースへ『' + ev.label + '』を保存しました（保存数：' + ev.savedCount + ' / ' + SBC.Config.MAX_SAVED_INFO + '）。');
+        L.push('情報分析室（AP2）で分析すると、相手の防御暴露＋次の攻撃+2＆FW貫通を得られます。');
+        break;
+      case 'centralBlocked':
+        L.push(name(ev.defender) + 'の中央サーバー防御強化が作動し、' + name(ev.player) + 'の「' + ev.actionLabel + '」をブロックしました！');
+        L.push('残り中央防御レベル：' + ev.defenseLeft);
+        break;
+      case 'cardExchanged':
+        if (viewer === ev.player) {
+          L.push('不要な『' + card(ev.returnedCardId).name + '』を保管庫へ戻し、新しく『' + card(ev.drawnCardId).name + '』を引き直しました。');
+        } else {
+          L.push(name(ev.player) + 'がカード保管庫で手札1枚を交換しました。');
+        }
+        break;
+      case 'analysisComplete':
+        L.push(name(ev.player) + 'が『' + ev.consumedLabel + '』を情報分析室で詳細に分析しました！');
+        L.push('次のサーバー攻撃が +2ダメージ＆通常FW貫通 になります！');
+        if (ev.scannedCount > 0) L.push('さらに受信トレイの未解析メール ' + ev.scannedCount + ' 通をすべて自動スキャンしました。');
+        if (viewer === ev.player) L.push('分析結果：' + ev.summary);
+        break;
+      case 'logsInvestigated':
+        L.push(name(ev.player) + 'が情報分析室で ' + name(ev.targetPlayer) + ' の過去の行動ログを調査しました。');
+        if (viewer === ev.player) {
+          if (ev.entries && ev.entries.length) {
+            ev.entries.forEach(function (entry, k) { L.push('ログ' + (k + 1) + '：' + entry); });
+          } else {
+            L.push('相手の行動ログはまだ記録されていません。');
+          }
+        }
+        break;
+      case 'tracesAnalyzed':
+        L.push(name(ev.player) + 'が情報分析室でネットワーク上の攻撃痕跡を解析しました。');
+        L.push('事前対策として自分のネットワークFWが +1 強化されました（合計 −' + ev.shieldAfter + '）。');
+        if (ev.savedToDb) L.push('解析した痕跡をデータベースへ特殊情報として保存しました。');
+        if (viewer === ev.player) L.push('痕跡：' + ev.summary);
+        break;
+      case 'honeypotPlaced':
+        L.push(name(ev.player) + 'がセキュリティ管理室から CENTRAL SERVER にハニーポットを設置しました（設置数：' + ev.count + '）。');
+        L.push('相手がCENTRAL SERVERの施設にアクセスすると自動検知し、通知＋AP−1のペナルティを与えます。');
+        break;
+      case 'intrusionDetected':
+        L.push(name(ev.player) + 'がセキュリティ管理室で不正アクセス検知スキャンを実行しました。');
+        if (ev.disarmed > 0) L.push('相手が仕掛けていたハニーポット ' + ev.disarmed + ' 個を発見し無力化しました！');
+        else L.push('相手のハニーポットは設置されていませんでした。');
+        if (viewer === ev.player) L.push(ev.summary);
+        break;
+      case 'centralFortified':
+        L.push(name(ev.player) + 'がセキュリティ管理室で CENTRAL SERVER の防御を強化しました（防御Lv.' + ev.defenseLevel + '）。');
+        L.push('相手からのDB調査・過去ログ調査を1回ブロックでき、自ネットワークFWも +1（合計 −' + ev.shieldAfter + '）されました。');
+        break;
       case 'draw':
-        if (viewer === ev.player) L.push('中央サーバーから『' + card(ev.cardId).name + '』を取得し、手札に加えました。');
-        else L.push(name(ev.player) + 'が中央サーバーからカードを1枚取得しました（中身は本人にしか見えません）。');
+        if (viewer === ev.player) {
+          var prefix = ev.searchType ? 'カード保管庫で【' + SBC.CARD_TYPES[ev.searchType].label + '】を検索し、' : '中央サーバーから';
+          L.push(prefix + '『' + card(ev.cardId).name + '』を取得して手札に加えました。');
+        } else {
+          L.push(name(ev.player) + 'が中央サーバーからカードを1枚取得しました（中身は本人にしか見えません）。');
+        }
         L.push('山札の残り：' + ev.snap.deck + ' 枚');
         break;
       case 'turnChange':
@@ -344,6 +434,8 @@ SBC.Describe = (function () {
   function actor(ev) {
     switch (ev.type) {
       case 'turnChange': case 'gameOver': case 'mailArrived': return null;
+      case 'honeypotTriggered': return ev.owner;
+      case 'centralBlocked': return ev.defender;
       case 'attackDeclared': case 'damageCalc': case 'mailSent': case 'overloadApplied': return ev.attacker;
       case 'pcHijacked': return ev.attacker !== null && ev.attacker !== undefined ? ev.attacker : null;
       case 'hpChange':
@@ -394,6 +486,23 @@ SBC.Describe = (function () {
       case 'apChange': return [ev.delta > 0 ? 'APが+' + ev.delta + '回復しました（AP ' + ev.after + '）。' : 'APを' + Math.abs(ev.delta) + '失いました（AP ' + ev.after + '）。'];
       case 'intelGained': return [viewer === ev.player ? '情報取得：' + ev.summary : name(ev.player) + 'が情報を取得しました。'];
       case 'access': return ['中央サーバーにアクセスしました。', '消費AP：' + SBC.Config.ACCESS_COST];
+      case 'centralAccess': return ['【' + ev.roomName + '】「' + ev.label + '」を実行（AP ' + (ev.apBefore - ev.apAfter) + '消費）。'];
+      case 'honeypotTriggered': return ['⚠ ハニーポットが ' + name(ev.intruder) + ' の【' + ev.roomName + '】アクセスを検知！（AP−' + ev.apLost + '）'];
+      case 'infoCardGained': return ['データベースから『情報カード』を1枚取得しました。'];
+      case 'infoSaved': return ['データベースに『' + ev.label + '』を保存しました。'];
+      case 'centralBlocked': return ['中央サーバー防御が ' + name(ev.player) + ' の調査をブロックしました！'];
+      case 'cardExchanged':
+        return [viewer === ev.player ? '『' + card(ev.returnedCardId).name + '』を戻し『' + card(ev.drawnCardId).name + '』と交換しました。' : 'カードを1枚交換しました。'];
+      case 'analysisComplete':
+        return [viewer === ev.player ? '情報分析完了：' + ev.summary : '情報分析を完了しました。'];
+      case 'logsInvestigated':
+        return [viewer === ev.player ? '過去ログ調査：' + ev.summary : '過去ログを調査しました。'];
+      case 'tracesAnalyzed':
+        return [viewer === ev.player ? '攻撃痕跡解析（FW+1）：' + ev.summary : '攻撃痕跡を解析しました。'];
+      case 'honeypotPlaced': return ['CENTRAL SERVERにハニーポットを設置しました（計' + ev.count + '個）。'];
+      case 'intrusionDetected':
+        return [viewer === ev.player ? '不正アクセス検知：' + ev.summary : '不正アクセス検知を実行しました。'];
+      case 'centralFortified': return ['CENTRAL SERVERの防御を強化しました（Lv.' + ev.defenseLevel + '・FW+1）。'];
       case 'draw':
         return [viewer === ev.player ? '『' + card(ev.cardId).name + '』を取得しました。' : 'カードを1枚取得しました。'];
       case 'turnChange':
