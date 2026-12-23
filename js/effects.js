@@ -260,6 +260,51 @@ SBC.Effects = {
     }
   },
 
+  // ハニーポット（カード・AP3）：CENTRAL SERVER に監視罠を設置
+  honeypot: {
+    canUse: function (game, player) {
+      if (game.state.central.honeypots[player.index] >= SBC.Config.MAX_HONEYPOTS) {
+        return 'ハニーポットはすでに最大（' + SBC.Config.MAX_HONEYPOTS + '個）設置されています';
+      }
+      return null;
+    },
+    apply: function (game, player) {
+      game.recordCentralUsage(player.index, 'security', 'セキュリティ管理室', 'sec_honeypot', 'ハニーポット設置');
+      game.state.central.honeypots[player.index]++;
+      game.emit({
+        type: 'honeypotPlaced',
+        player: player.index,
+        count: game.state.central.honeypots[player.index]
+      });
+    }
+  },
+
+  // カード検索（カード・AP2）：カード保管庫から指定種類のカードを検索して1枚取得
+  card_search: {
+    canUse: function (game, player, effect, target) {
+      if (game.state.deck.length === 0) return 'カード保管庫の山札がありません';
+      if (target && target.cardType) {
+        var exists = game.state.deck.some(function (id) { return SBC.CARDS[id].type === target.cardType; });
+        if (!exists) return '山札に指定された種類のカードが残っていません';
+      }
+      return null;
+    },
+    apply: function (game, player, effect, target) {
+      var wantType = (target && target.cardType) || 'attack';
+      game.recordCentralUsage(player.index, 'vault', 'カード保管庫', 'vault_search', '特定カード検索');
+      var s = game.state;
+      var matchIdx = -1;
+      for (var di = s.deck.length - 1; di >= 0; di--) {
+        if (SBC.CARDS[s.deck[di]].type === wantType) { matchIdx = di; break; }
+      }
+      if (matchIdx === -1) matchIdx = s.deck.length - 1;
+      var picked = s.deck.splice(matchIdx, 1)[0];
+      game.shuffleDeck(game.options.rng || Math.random);
+      player.hand.push(picked);
+      game.emit({ type: 'draw', player: player.index, cardId: picked, searchType: wantType });
+    }
+  },
+
   // 情報カード：データベースへ特殊情報として保存する
   store_intel: {
     canUse: function (game, player) {

@@ -129,10 +129,12 @@ SBC.Game.prototype = {
     return null;
   },
 
+  // 受信メールは決着前ならいつでも開ける・削除できる
   checkMailAction: function (playerIndex, mailUid) {
     var s = this.state;
-    if (s.phase !== 'main' || playerIndex !== s.current) return '自分のターンにだけメールを操作できます';
+    if (s.phase === 'over') return 'ゲームは終了しています';
     var p = s.players[playerIndex];
+    if (!p) return 'プレイヤーが見つかりません';
     var mail = p.inbox.filter(function (m) { return m.uid === mailUid; })[0];
     if (!mail) return '指定されたメールが受信トレイにありません';
     return null;
@@ -145,6 +147,12 @@ SBC.Game.prototype = {
     if (!act) return 'その施設アクションは存在しません';
     if (s.phase !== 'main' || playerIndex !== s.current) return '自分のターンにだけCENTRAL SERVERを利用できます';
     var p = s.players[playerIndex];
+    // カード必須の施設アクション（ハニーポット設置・特定カード検索）
+    if (act.requiresCard) {
+      var reqIdx = p.hand.indexOf(act.requiresCard);
+      if (reqIdx < 0) return '手札に『' + SBC.CARDS[act.requiresCard].name + '』カードがありません';
+      return this.checkCard(playerIndex, reqIdx, opts);
+    }
     if (!SBC.AP.canAfford(p, act.cost)) {
       return 'APが足りません（必要AP ' + act.cost + '・残りAP ' + p.ap + '）';
     }
@@ -158,13 +166,6 @@ SBC.Game.prototype = {
       case 'vault_draw':
         if (s.deck.length === 0) return 'カード保管庫の山札がありません';
         break;
-      case 'vault_search':
-        if (s.deck.length === 0) return 'カード保管庫の山札がありません';
-        if (opts.cardType) {
-          var found = s.deck.some(function (id) { return SBC.CARDS[id].type === opts.cardType; });
-          if (!found) return '山札に指定された種類のカードが残っていません';
-        }
-        break;
       case 'vault_exchange':
         if (p.hand.length === 0) return '交換できる手札がありません';
         if (s.deck.length === 0) return 'カード保管庫の山札がありません';
@@ -176,12 +177,7 @@ SBC.Game.prototype = {
         var hasCard = p.hand.indexOf('intel_card') >= 0;
         var hasSaved = s.central.savedInfo[playerIndex].length > 0;
         if (!hasCard && !hasSaved) {
-          return '分析できる『情報カード』またはDB保存済みの特殊情報がありません（先にデータベースで取得・保存してください）';
-        }
-        break;
-      case 'sec_honeypot':
-        if (s.central.honeypots[playerIndex] >= SBC.Config.MAX_HONEYPOTS) {
-          return 'ハニーポットはすでに最大（' + SBC.Config.MAX_HONEYPOTS + '個）設置されています';
+          return '分析できる『情報カード』またはDB保存済みの特殊情報がありません';
         }
         break;
       case 'sec_fortify':
@@ -193,15 +189,53 @@ SBC.Game.prototype = {
     return null;
   },
 
+  // CENTRAL SERVER へのアクセス記録＋相手のハニーポット発動判定
+  recordCentralUsage: function (idx, roomId, roomName, actionId, label) {
+    var s = this.state;
+    var player = s.players[idx];
+    var enemyIdx = (idx + 1) % s.players.length;
+    var enemy = s.players[enemyIdx];
+    s.central.accessHistory.push({
+      turn: s.turnNumber,
+      player: idx,
+      roomId: roomId,
+      roomName: roomName,
+      actionId: actionId,
+      label: label
+    });
+    if (s.central.accessHistory.length > 20) s.central.accessHistory.shift();
+
+    if (actionId !== 'sec_detect' && s.central.honeypots[enemyIdx] > 0) {
+      s.central.honeypots[enemyIdx]--;
+      var drained = SBC.AP.lose(player, 1);
+      var alertText = 'ハニーポット検知：相手が【' + roomName + '】で「' + label + '」を実行！';
+      this.addIntel(enemy, alertText);
+      this.emit({
+        type: 'honeypotTriggered',
+        owner: enemyIdx,
+        intruder: idx,
+        roomName: roomName,
+        actionLabel: label,
+        apLost: drained
+      });
+    }
+  },
+
   // ---------- 操作：CENTRAL SERVER 施設アクション ----------
   centralAction: function (actionId, opts) {
     var s = this.state;
     var idx = s.current;
+    var act = SBC.Central.ACTIONS[actionId];
+    // カード必須の施設アクションは該当カード使用へ委譲する
+    if (act && act.requiresCard) {
+      var reqIdx = s.players[idx].hand.indexOf(act.requiresCard);
+      if (reqIdx < 0) return { ok: false, reason: '手札に『' + SBC.CARDS[act.requiresCard].name + '』カードがありません' };
+      return this.playCard(reqIdx, opts);
+    }
     var why = this.checkCentralAction(idx, actionId, opts);
     if (why) return { ok: false, reason: why };
 
     opts = opts || {};
-    var act = SBC.Central.ACTIONS[actionId];
     var player = s.players[idx];
     var enemyIdx = (idx + 1) % s.players.length;
     var enemy = s.players[enemyIdx];
@@ -209,15 +243,6 @@ SBC.Game.prototype = {
     s.actionCount++;
     var apBefore = player.ap;
     SBC.AP.spend(player, act.cost);
-    s.central.accessHistory.push({
-      turn: s.turnNumber,
-      player: idx,
-      roomId: act.roomId,
-      roomName: act.roomName,
-      actionId: act.id,
-      label: act.label
-    });
-    if (s.central.accessHistory.length > 20) s.central.accessHistory.shift();
 
     this.emit({
       type: 'centralAccess',
@@ -230,21 +255,7 @@ SBC.Game.prototype = {
       apAfter: player.ap
     });
 
-    // 相手がハニーポットを設置していた場合、不正アクセス検知（不正アクセス検知アクション自体は罠を解除する側なので除外）
-    if (actionId !== 'sec_detect' && s.central.honeypots[enemyIdx] > 0) {
-      s.central.honeypots[enemyIdx]--;
-      var drained = SBC.AP.lose(player, 1);
-      var alertText = 'ハニーポット検知：相手が【' + act.roomName + '】で「' + act.label + '」を実行！';
-      this.addIntel(enemy, alertText);
-      this.emit({
-        type: 'honeypotTriggered',
-        owner: enemyIdx,
-        intruder: idx,
-        roomName: act.roomName,
-        actionLabel: act.label,
-        apLost: drained
-      });
-    }
+    this.recordCentralUsage(idx, act.roomId, act.roomName, act.id, act.label);
 
     var rng = this.options.rng || Math.random;
 
@@ -310,19 +321,6 @@ SBC.Game.prototype = {
         this.drawFromServer(player);
         break;
 
-      case 'vault_search':
-        var wantType = opts.cardType || 'attack';
-        var matchIdx = -1;
-        for (var di = s.deck.length - 1; di >= 0; di--) {
-          if (SBC.CARDS[s.deck[di]].type === wantType) { matchIdx = di; break; }
-        }
-        if (matchIdx === -1) matchIdx = s.deck.length - 1;
-        var picked = s.deck.splice(matchIdx, 1)[0];
-        this.shuffleDeck(rng);
-        player.hand.push(picked);
-        this.emit({ type: 'draw', player: idx, cardId: picked, searchType: wantType });
-        break;
-
       case 'vault_exchange':
         var exIdx = typeof opts.handIndex === 'number' ? opts.handIndex : 0;
         var returnedId = player.hand.splice(exIdx, 1)[0];
@@ -381,7 +379,6 @@ SBC.Game.prototype = {
             defenseLeft: s.central.defense[enemyIdx]
           });
         } else {
-          // 相手の過去の行動ログ（直近3件）を抽出（viewer = enemyIdx で本来の内容を取得）
           var past = [];
           for (var ei = s.events.length - 1; ei >= 0 && past.length < 3; ei--) {
             var ev = s.events[ei];
@@ -391,7 +388,7 @@ SBC.Game.prototype = {
             var txt = this.summarizeEventForLog(ev);
             if (txt) past.push(txt);
           }
-          var logSummary = past.length ? past.join(' ／ ') : '記録されている相手の行動はまだありません';
+          var logSummary = past.length ? past.join(' ／ ') : '相手の行動はまだありません';
           this.addIntel(player, '過去ログ調査：' + logSummary);
           this.emit({
             type: 'logsInvestigated',
@@ -415,7 +412,7 @@ SBC.Game.prototype = {
           });
           traceSaved = true;
         }
-        var traceSummary = recentTraces.length ? recentTraces.join(' ／ ') : '直近の攻撃痕跡はまだありません（事前対策FW+1）';
+        var traceSummary = recentTraces.length ? recentTraces.join(' ／ ') : '直近の攻撃痕跡なし（事前FW+1）';
         this.addIntel(player, '痕跡解析：' + traceSummary);
         this.emit({
           type: 'tracesAnalyzed',
@@ -428,23 +425,14 @@ SBC.Game.prototype = {
         break;
 
       // ===== 4. セキュリティ管理室 =====
-      case 'sec_honeypot':
-        s.central.honeypots[idx]++;
-        this.emit({
-          type: 'honeypotPlaced',
-          player: idx,
-          count: s.central.honeypots[idx]
-        });
-        break;
-
       case 'sec_detect':
         var disarmed = s.central.honeypots[enemyIdx];
         s.central.honeypots[enemyIdx] = 0;
         var enemyAccesses = s.central.accessHistory.filter(function (h) { return h.player === enemyIdx; })
           .slice(-3).reverse()
           .map(function (h) { return 'T' + h.turn + '【' + h.roomName + '】' + h.label; });
-        var detSummary = (disarmed > 0 ? '相手のハニーポット' + disarmed + '個を検知＆無力化 ／ ' : '相手の罠なし ／ ') +
-          (enemyAccesses.length ? '相手アクセス：' + enemyAccesses.join('・') : '相手のCENTRAL SERVERアクセス履歴なし');
+        var detSummary = (disarmed > 0 ? '相手のハニーポット' + disarmed + '個を無力化 ／ ' : '相手の罠なし ／ ') +
+          (enemyAccesses.length ? '相手アクセス：' + enemyAccesses.join('・') : 'アクセス履歴なし');
         this.addIntel(player, detSummary);
         this.emit({
           type: 'intrusionDetected',
@@ -556,10 +544,10 @@ SBC.Game.prototype = {
     return { ok: true };
   },
 
-  // ---------- 操作：メールを受け入れる（開く） ----------
-  openMail: function (mailUid) {
+  // ---------- 操作：メールを受け入れる（開く・いつでも可能） ----------
+  openMail: function (mailUid, playerIndex) {
     var s = this.state;
-    var idx = s.current;
+    var idx = typeof playerIndex === 'number' ? playerIndex : s.current;
     var why = this.checkMailAction(idx, mailUid);
     if (why) return { ok: false, reason: why };
 
@@ -664,10 +652,10 @@ SBC.Game.prototype = {
     return { ok: true };
   },
 
-  // ---------- 操作：メールを削除する（破棄） ----------
-  deleteMail: function (mailUid) {
+  // ---------- 操作：メールを削除する（破棄・いつでも可能） ----------
+  deleteMail: function (mailUid, playerIndex) {
     var s = this.state;
-    var idx = s.current;
+    var idx = typeof playerIndex === 'number' ? playerIndex : s.current;
     var why = this.checkMailAction(idx, mailUid);
     if (why) return { ok: false, reason: why };
 
@@ -810,20 +798,7 @@ SBC.Game.prototype = {
     s.phase = 'main';
 
     if (p.targetType === 'pc') {
-      if (p.blocked) {
-        this.emit({
-          type: 'damageCalc',
-          attacker: p.attacker,
-          defender: p.defender,
-          targetType: 'pc',
-          pcName: p.pcName,
-          base: 0,
-          reduced: 0,
-          actual: 0,
-          blocked: true,
-          blockedBy: p.blockedBy
-        });
-      } else {
+      if (!p.blocked) {
         var pc = defender.pcs[p.pcIndex];
         if (pc && pc.status === 'normal') {
           pc.status = 'hijacked';
@@ -842,67 +817,20 @@ SBC.Game.prototype = {
           // すでに乗っ取られているPCへ追撃 → サーバーへ2ダメージ波及
           var ovBefore = defender.hp;
           SBC.HP.takeDirect(defender, 2);
-          var ovCalc = this.emit({
-            type: 'damageCalc',
-            attacker: p.attacker,
-            defender: p.defender,
-            targetType: 'pc_overflow',
-            pcName: p.pcName,
-            base: 2,
-            reduced: 0,
-            actual: 2,
-            blocked: false
-          });
-          ovCalc.snap.players[p.defender].hp = ovBefore;
           this.emit({ type: 'hpChange', player: p.defender, before: ovBefore, after: defender.hp, cause: 'pc_overflow', amount: 2 });
         }
       }
     } else {
-      // 個人サーバーへの攻撃
+      // 個人サーバーへの攻撃（ダメージ計算ステップは省き、直接HP変化へ進む）
       if (p.usedAuthLeak) defender.authLeaked = false;
       if (p.usedWeakness) attacker.weaknessFound = false;
 
-      if (p.blocked) {
-        this.emit({
-          type: 'damageCalc',
-          attacker: p.attacker,
-          defender: p.defender,
-          targetType: 'server',
-          attackKind: p.attackKind,
-          base: p.damage,
-          reduced: 0,
-          actual: 0,
-          blocked: true,
-          blockedBy: p.blockedBy
-        });
-      } else {
+      if (!p.blocked) {
         var hpBefore = defender.hp;
-        var shieldBefore = defender.shield;
-        var wafBefore = defender.waf;
         var r = SBC.HP.takeAttack(defender, p.damage, {
           attackKind: p.attackKind,
           bypassFirewall: p.bypassFirewall
         });
-        var calcEv = this.emit({
-          type: 'damageCalc',
-          attacker: p.attacker,
-          defender: p.defender,
-          targetType: 'server',
-          attackKind: p.attackKind,
-          base: p.damage,
-          baseDamage: p.baseDamage,
-          bonusReasons: p.bonusReasons,
-          shieldBefore: shieldBefore,
-          wafBefore: wafBefore,
-          fwReduced: r.fwReduced,
-          wafReduced: r.wafReduced,
-          wafBlocked: r.wafBlocked,
-          fwBypassed: r.fwBypassed,
-          reduced: r.reduced,
-          actual: r.actual,
-          blocked: false
-        });
-        calcEv.snap.players[p.defender].hp = hpBefore;
 
         this.emit({
           type: 'hpChange',
@@ -911,7 +839,11 @@ SBC.Game.prototype = {
           after: defender.hp,
           cause: 'attack',
           amount: r.actual,
-          wafBlocked: r.wafBlocked
+          reduced: r.reduced,
+          fwReduced: r.fwReduced,
+          wafReduced: r.wafReduced,
+          wafBlocked: r.wafBlocked,
+          fwBypassed: r.fwBypassed
         });
 
         // 付加効果（WAF完全防御時は無効）
@@ -928,9 +860,8 @@ SBC.Game.prototype = {
           }
           if (p.leakDeck && s.deck.length > 0) {
             var topCard = s.deck[s.deck.length - 1];
-            var leakSummary = '山札の次のカード：『' + SBC.CARDS[topCard].name + '』';
-            attacker.intel.unshift(leakSummary);
-            if (attacker.intel.length > 5) attacker.intel.pop();
+            var leakSummary = '山札の次：『' + SBC.CARDS[topCard].name + '』';
+            this.addIntel(attacker, leakSummary);
             this.emit({
               type: 'intelGained',
               player: p.attacker,

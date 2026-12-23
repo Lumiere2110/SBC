@@ -152,12 +152,11 @@ SBC.AI = (function () {
     var mailAtk = findCard(game, me, function (d) { return d.effect.kind === 'send_mail' && spare(d.ap); });
     if (mailAtk >= 0) return { type: 'play', handIndex: mailAtk };
 
-    // 9. 攻撃カードがない・手札が少ないときはカード保管庫（検索／補充）やセキュリティ管理室を使う
+    // 9. 攻撃カードがない・手札が少ないときは『カード検索』カードやドローを使う
     var noAttack = !has(game, me, 'attack');
-    if (noAttack && s.deck.length > 0 && spare(2)) {
-      if (game.checkCentralAction(me, 'vault_search', { cardType: 'attack' }) === null) {
-        return { type: 'central', actionId: 'vault_search', opts: { cardType: 'attack' } };
-      }
+    if (noAttack && s.deck.length > 0) {
+      var searchCard = findCard(game, me, function (d) { return d.effect.kind === 'card_search' && spare(d.ap); }, { cardType: 'attack' });
+      if (searchCard >= 0) return { type: 'play', handIndex: searchCard, target: { cardType: 'attack' } };
     }
     if ((noAttack || self.hand.length <= 3) && s.deck.length > 0) {
       var draw = findCard(game, me, function (d) { return d.effect.kind === 'draw' && spare(d.ap); });
@@ -165,9 +164,10 @@ SBC.AI = (function () {
       if (game.checkAccess(me) === null && spare(SBC.Config.ACCESS_COST)) return { type: 'access' };
     }
 
-    // 9.5 余裕があればセキュリティ管理室でハニーポット設置や中央防御強化
-    if (spare(2) && s.central.honeypots[me] === 0 && game.checkCentralAction(me, 'sec_honeypot') === null) {
-      return { type: 'central', actionId: 'sec_honeypot' };
+    // 9.5 余裕があれば手札の『ハニーポット』カード（AP3）を設置する
+    if (s.central.honeypots[me] === 0) {
+      var hpCard = findCard(game, me, function (d) { return d.effect.kind === 'honeypot' && spare(d.ap); });
+      if (hpCard >= 0) return { type: 'play', handIndex: hpCard };
     }
 
     // 10. 少しでもHPが減っていて余裕があれば回復
