@@ -49,8 +49,47 @@ SBC.Describe = (function () {
     return def.target;
   }
 
+  // viewer の視点から見て、相手の非公開行動（見せてはいけない行動）かどうか
+  function isHidden(ev, viewer) {
+    if (viewer === null || viewer === undefined) return false;
+    var opp = other(viewer);
+    switch (ev.type) {
+      case 'cardUsed':
+        // 相手のターン中のカード使用は非公開（自分の攻撃への防御反応だけは結果として見える）
+        return ev.player === opp && !ev.response;
+      case 'shieldUp':
+      case 'wafUp':
+        // 相手が自分のターンに張ったFW/WAFは非公開（攻撃して初めて分かる）
+        return ev.player === opp && !ev.response;
+      case 'heal':
+      case 'pcSummoned':
+      case 'pcReplaced':
+      case 'pcCleaned':
+      case 'access':
+      case 'draw':
+      case 'mailArrived':
+      case 'mailScanned':
+      case 'mailOpened':
+      case 'mailDeleted':
+      case 'apChange':
+        return ev.player === opp;
+      case 'mailSent':
+        // 相手が送ったフィッシング／ソーシャルエンジニアリングは非公開
+        return ev.attacker === opp;
+      case 'intelGained':
+        return ev.player === opp;
+      case 'pcHijacked':
+        // 相手が自分で詐欺メールを開いてPCが乗っ取られた場合は相手側の出来事として非公開
+        return ev.defender === opp && (ev.attackKind === 'scam_malware' || ev.attackKind === 'phishing');
+      case 'hpChange':
+        return ev.player === opp && (ev.cause === 'scam_malware' || ev.cause === 'phishing');
+    }
+    return false;
+  }
+
   // ステージに出す見出し
-  function title(ev) {
+  function title(ev, viewer) {
+    if (isHidden(ev, viewer)) return '相手の行動（非公開）';
     switch (ev.type) {
       case 'cardUsed': return ev.response ? 'カード使用（相手の攻撃に対して）' : 'カード使用';
       case 'attackDeclared': return ev.targetType === 'pc' ? 'PCへの攻撃対象' : 'サーバーへの攻撃対象';
@@ -84,6 +123,12 @@ SBC.Describe = (function () {
 
   // ステージに出す説明（複数行）
   function lines(ev, viewer) {
+    if (isHidden(ev, viewer)) {
+      return [
+        name(other(viewer)) + 'が何らかの行動を行いました。',
+        '（ルールにより、自分の視点からは相手の行動内容を見ることができません）'
+      ];
+    }
     var d, L = [];
     switch (ev.type) {
       case 'cardUsed':
@@ -277,10 +322,16 @@ SBC.Describe = (function () {
         break;
       case 'turnChange':
         L.push(name(ev.from) + 'のターンが終わりました。');
-        L.push(name(ev.from) + 'の残りAP ' + ev.snap.players[ev.from].ap + ' は、相手のターン中の防御・カウンターに使えます。');
-        var turnLine = 'ターン ' + ev.turnNumber + '：' + name(ev.to) + 'のターン。APが ' + ev.ap + ' / ' + ev.maxAp + ' になります。';
-        if (ev.overloadUsed > 0) turnLine += '（DDoS過負荷により −' + ev.overloadUsed + '）';
-        L.push(turnLine);
+        if (viewer === null || viewer === undefined || viewer === ev.from) {
+          L.push(name(ev.from) + 'の残りAP ' + ev.snap.players[ev.from].ap + ' は、相手のターン中の防御・カウンターに使えます。');
+        }
+        if (viewer === null || viewer === undefined || viewer === ev.to) {
+          var turnLine = 'ターン ' + ev.turnNumber + '：' + name(ev.to) + 'のターン。APが ' + ev.ap + ' / ' + ev.maxAp + ' になります。';
+          if (ev.overloadUsed > 0) turnLine += '（DDoS過負荷により −' + ev.overloadUsed + '）';
+          L.push(turnLine);
+        } else {
+          L.push('ターン ' + ev.turnNumber + '：' + name(ev.to) + 'のターンに移ります（相手の行動は非公開です）。');
+        }
         break;
       case 'gameOver':
         if (ev.winner === 'draw') L.push('山札がなくなり、どちらもサーバーへ攻撃する手段がないため引き分けです。');
@@ -303,6 +354,7 @@ SBC.Describe = (function () {
   }
 
   function logLines(ev, viewer) {
+    if (isHidden(ev, viewer)) return [];
     var d;
     switch (ev.type) {
       case 'cardUsed':
@@ -344,11 +396,15 @@ SBC.Describe = (function () {
       case 'access': return ['中央サーバーにアクセスしました。', '消費AP：' + SBC.Config.ACCESS_COST];
       case 'draw':
         return [viewer === ev.player ? '『' + card(ev.cardId).name + '』を取得しました。' : 'カードを1枚取得しました。'];
-      case 'turnChange': return [name(ev.from) + 'のターン終了 → ターン' + ev.turnNumber + '：' + name(ev.to) + 'のターン（AP ' + ev.ap + '）'];
+      case 'turnChange':
+        if (viewer !== null && viewer !== undefined && viewer !== ev.to) {
+          return [name(ev.from) + 'のターン終了 → ターン' + ev.turnNumber + '：' + name(ev.to) + 'のターン'];
+        }
+        return [name(ev.from) + 'のターン終了 → ターン' + ev.turnNumber + '：' + name(ev.to) + 'のターン（AP ' + ev.ap + '）'];
       case 'gameOver': return lines(ev, viewer);
     }
     return [];
   }
 
-  return { name: name, setNames: setNames, title: title, lines: lines, actor: actor, logLines: logLines, targetText: targetText };
+  return { name: name, setNames: setNames, isHidden: isHidden, title: title, lines: lines, actor: actor, logLines: logLines, targetText: targetText };
 })();

@@ -91,12 +91,11 @@ SBC.AI = (function () {
     var reserve = (has(game, me, 'counter') || has(game, me, 'shield') || has(game, me, 'waf') || has(game, me, 'edr')) ? 2 : 0;
     var spare = function (cost) { return self.ap - cost >= reserve; };
 
-    // 1. 倒せるならAPを残さずにサーバー攻撃する
+    // 1. 倒せるならAPを残さずにサーバー攻撃する（相手の非公開FW/WAFは見ない）
     var finisher = findCard(game, me, function (d) {
       if (d.effect.kind !== 'attack') return false;
       var dmg = d.effect.damage + (SBC.Player.hasHijackedPc(enemy) ? (d.effect.ransomBonus || 1) : 0) + (enemy.authLeaked ? 2 : 0);
-      var effShield = (d.effect.bypassFirewall || enemy.authLeaked) ? 0 : enemy.shield;
-      return dmg - effShield - enemy.waf >= enemy.hp;
+      return dmg >= enemy.hp;
     }, { targetType: 'server' });
     if (finisher >= 0) return { type: 'play', handIndex: finisher };
 
@@ -121,11 +120,9 @@ SBC.AI = (function () {
       if (heal >= 0) return { type: 'play', handIndex: heal };
     }
 
-    // 5. 相手がFW待機中ならSQLインジェクションやメール攻撃を優先
-    if (enemy.shield > 0) {
-      var sqli = findCard(game, me, function (d) { return d.effect.attackKind === 'sql_injection' && spare(d.ap); }, { targetType: 'server' });
-      if (sqli >= 0) return { type: 'play', handIndex: sqli, target: { targetType: 'server' } };
-    }
+    // 5. SQLインジェクションは通常FW貫通＋情報取得なので優先度高め
+    var sqli = findCard(game, me, function (d) { return d.effect.attackKind === 'sql_injection' && spare(d.ap); }, { targetType: 'server' });
+    if (sqli >= 0 && enemy.ap >= 2) return { type: 'play', handIndex: sqli, target: { targetType: 'server' } };
 
     // 6. 相手の正常なPCが2台以上ある、または未乗っ取りなら PC攻撃 or フィッシングで崩す
     var enemyNormalPc = -1;

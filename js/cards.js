@@ -30,22 +30,22 @@ SBC.CARD_TIMINGS = {
 };
 
 SBC.CARD_DEFS = [
-  // ---------- 攻撃カード ----------
+  // ---------- 攻撃カード（すべて実在のサイバー攻撃手法） ----------
   {
-    id: 'basic_attack', name: '基本攻撃', type: 'attack', ap: 2,
-    effect: { kind: 'attack', damage: 2, pcAttack: true }, timing: 'main', count: 8,
+    id: 'brute_force', name: 'ブルートフォース攻撃', type: 'attack', ap: 2,
+    effect: { kind: 'attack', attackKind: 'brute_force', damage: 2, pcAttack: true }, timing: 'main', count: 8,
     targetScope: 'enemy_any',
-    target: '相手の個人サーバー または 相手のPC', verb: '攻撃を実行',
-    text: '【サーバーへ】2ダメージ。【PCへ】対象PCを乗っ取り状態にする（乗っ取り済みならサーバーへ2ダメージ）。',
-    real: '不正通信によるサーバー負荷や、端末への侵入攻撃をイメージしています。'
+    target: '相手の個人サーバー または 相手のPC', verb: '総当たり攻撃を実行',
+    text: '【サーバーへ】2ダメージ（FWで軽減可）。【PCへ】認証を総当たりで突破し対象PCを乗っ取る（乗っ取り済みならサーバーへ2ダメージ）。',
+    real: 'パスワードや暗号鍵のあらゆる組み合わせを自動で試し続け、不正ログインを狙う総当たり攻撃です。'
   },
   {
-    id: 'strong_attack', name: '強力攻撃', type: 'attack', ap: 3,
-    effect: { kind: 'attack', damage: 4, pcAttack: true }, timing: 'main', count: 5,
+    id: 'malware', name: 'マルウェア感染', type: 'attack', ap: 3,
+    effect: { kind: 'attack', attackKind: 'malware', damage: 3, pcAttack: true, apPenalty: 1 }, timing: 'main', count: 6,
     targetScope: 'enemy_any',
-    target: '相手の個人サーバー または 相手のPC', verb: '攻撃を実行',
-    text: '【サーバーへ】4ダメージ。【PCへ】対象PCを乗っ取り＋相手APを1奪う。',
-    real: '高威力の集中攻撃や、端末の管理者権限を奪う攻撃をイメージしています。'
+    target: '相手の個人サーバー または 相手のPC', verb: 'マルウェアを仕込む',
+    text: '【サーバーへ】3ダメージ（FWで軽減可）。【PCへ】不正プログラムを仕込み対象PCを乗っ取り＋相手APを1奪う。',
+    real: 'ウイルスやトロイの木馬などの不正プログラムを端末やサーバーへ侵入させ、乗っ取りや破壊を行う攻撃です。'
   },
   {
     id: 'ddos', name: 'DDoS攻撃', type: 'attack', ap: 3,

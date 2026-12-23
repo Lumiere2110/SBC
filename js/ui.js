@@ -183,7 +183,7 @@ SBC.UI = (function () {
 
   function markFor(i) {
     var ev = currentLiveEvent();
-    if (!ev) return '';
+    if (!ev || SBC.Describe.isHidden(ev, revealedFor)) return '';
     switch (ev.type) {
       case 'attackDeclared':
         if (i === ev.defender) return ev.targetType === 'pc' ? 'pc-targeted' : 'targeted';
@@ -277,10 +277,11 @@ SBC.UI = (function () {
     ap.appendChild(pips);
     panel.appendChild(ap);
 
-    // 防御・状態バッジ
+    // 防御・状態バッジ（相手の待機中FW/WAFは自分の視点からは見えない）
+    var isSelfView = revealedFor === i;
     var badges = el('div', 'status-badges');
-    if (p.shield > 0) badges.appendChild(el('span', 'shield', '🛡 FW待機：−' + p.shield));
-    if (p.waf > 0) badges.appendChild(el('span', 'shield waf', '🧱 WAF待機：SQLi完全防御／−' + p.waf));
+    if (isSelfView && p.shield > 0) badges.appendChild(el('span', 'shield', '🛡 FW待機：−' + p.shield));
+    if (isSelfView && p.waf > 0) badges.appendChild(el('span', 'shield waf', '🧱 WAF待機：SQLi完全防御／−' + p.waf));
     if (p.overload > 0) badges.appendChild(el('span', 'shield overload', '⚡ 過負荷：次ターンAP −' + p.overload));
     if (p.authLeaked) badges.appendChild(el('span', 'shield warn', '🔑 認証流出：次の被攻撃+2＆FW貫通'));
     if (badges.childNodes.length) panel.appendChild(badges);
@@ -336,13 +337,17 @@ SBC.UI = (function () {
     if (!p.hand.length) backs.appendChild(el('span', 'empty', 'なし'));
     panel.appendChild(backs);
 
-    // 使用済みカード置き場（公開）
-    panel.appendChild(el('div', 'zone-title', '使用済みカード置き場 ' + p.discard.length + ' 枚（公開）'));
+    // 使用済みカード置き場（相手の行動を見れないルール：自分の分だけ中身を表示し、相手は枚数のみ）
+    panel.appendChild(el('div', 'zone-title', '使用済みカード置き場 ' + p.discard.length + ' 枚' + (isSelfView ? '（自分の履歴）' : '（非公開）')));
     var dis = el('div', 'discard');
-    p.discard.slice().reverse().forEach(function (id) {
-      var d = SBC.CARDS[id];
-      dis.appendChild(el('span', 'chip t-' + d.type, d.name));
-    });
+    if (isSelfView) {
+      p.discard.slice().reverse().forEach(function (id) {
+        var d = SBC.CARDS[id];
+        dis.appendChild(el('span', 'chip t-' + d.type, d.name));
+      });
+    } else if (p.discard.length > 0) {
+      dis.appendChild(el('span', 'empty', '相手の行動履歴は非公開です'));
+    }
     if (!p.discard.length) dis.appendChild(el('span', 'empty', 'なし'));
     panel.appendChild(dis);
   }
@@ -357,7 +362,7 @@ SBC.UI = (function () {
     btn.classList.toggle('btn-dim', !!why);
     btn.title = why ? 'クリックして理由を確認：' + why : 'AP' + SBC.Config.ACCESS_COST + 'でカードを1枚取得（確認画面が開きます）';
     var ev = currentLiveEvent();
-    $('central-server').classList.toggle('active', !!ev && (ev.type === 'access' || ev.type === 'draw'));
+    $('central-server').classList.toggle('active', !!ev && !SBC.Describe.isHidden(ev, revealedFor) && (ev.type === 'access' || ev.type === 'draw'));
   }
 
   // 戦闘ログ
@@ -436,25 +441,28 @@ SBC.UI = (function () {
   }
 
   function renderStage(ev, reviewing) {
+    var hidden = SBC.Describe.isHidden(ev, revealedFor);
     var events = game.state.events;
     var same = events.filter(function (e) { return e.action === ev.action; });
     var idx = same.indexOf(ev);
     var step = idx + 1;
     $('stage').className = 'stage' + (reviewing ? ' reviewing' : '');
-    $('stage-step').textContent = (reviewing ? '【振り返り】' : '') + 'ステップ ' + step + ' / ' + same.length;
+    $('stage-step').textContent = (reviewing ? '【振り返り】' : '') + (hidden ? '相手の行動' : 'ステップ ' + step + ' / ' + same.length);
     var pills = $('stage-pills');
     pills.innerHTML = '';
-    same.forEach(function (e, k) {
-      var cls = 'stage-pill' + (k === idx ? ' current' : (k < idx ? ' done' : ''));
-      pills.appendChild(el('span', cls, SBC.Describe.title(e)));
-    });
-    $('stage-title').textContent = SBC.Describe.title(ev);
+    if (!hidden) {
+      same.forEach(function (e, k) {
+        var cls = 'stage-pill' + (k === idx ? ' current' : (k < idx ? ' done' : ''));
+        pills.appendChild(el('span', cls, SBC.Describe.title(e, revealedFor)));
+      });
+    }
+    $('stage-title').textContent = SBC.Describe.title(ev, revealedFor);
     var ul = $('stage-lines');
     ul.innerHTML = '';
     SBC.Describe.lines(ev, revealedFor).forEach(function (t) { ul.appendChild(el('li', '', t)); });
 
     var wait = SBC.SPEEDS[pb.speed].wait;
-    var showAuto = !reviewing && !pb.busy && !pb.paused && wait !== null;
+    var showAuto = !reviewing && !pb.busy && !pb.paused && wait !== null && !hidden;
     var autoWrap = $('stage-auto');
     autoWrap.classList.toggle('hidden', !showAuto);
     if (showAuto) {
@@ -466,7 +474,9 @@ SBC.UI = (function () {
 
     var box = $('stage-card');
     box.innerHTML = '';
-    if (ev.type === 'cardUsed') {
+    if (hidden) {
+      box.appendChild(el('div', 'card-back big'));
+    } else if (ev.type === 'cardUsed') {
       box.appendChild(cardFace(ev.cardId, true, ev.player, ev.target));
     } else if (ev.type === 'draw') {
       if (revealedFor === ev.player) box.appendChild(cardFace(ev.cardId, true, ev.player));
@@ -722,7 +732,7 @@ SBC.UI = (function () {
     var items = [];
     for (var i = coverFrom; i < events.length; i++) {
       var who = SBC.Describe.actor(events[i]);
-      SBC.Describe.logLines(events[i], null).forEach(function (t) {
+      SBC.Describe.logLines(events[i], acting).forEach(function (t) {
         items.push((who === null ? '' : name(who) + '：') + t);
       });
     }
@@ -917,14 +927,24 @@ SBC.UI = (function () {
     cancelFx();
     clearDropHighlights();
     replaying = !!opts.replay;
+    var isHiddenEv = SBC.Describe.isHidden(ev, revealedFor);
     var hpAnim = null;
-    if (!opts.replay && ev.type === 'hpChange' && ev.amount > 0) hpAnim = { player: ev.player, from: ev.before, to: ev.after };
-    if (!opts.replay && ev.type === 'heal' && ev.amount > 0) hpAnim = { player: ev.player, from: ev.hpBefore, to: ev.hpAfter };
+    if (!opts.replay && !isHiddenEv && ev.type === 'hpChange' && ev.amount > 0) hpAnim = { player: ev.player, from: ev.before, to: ev.after };
+    if (!opts.replay && !isHiddenEv && ev.type === 'heal' && ev.amount > 0) hpAnim = { player: ev.player, from: ev.hpBefore, to: ev.hpAfter };
     render(hpAnim ? { player: hpAnim.player, hp: hpAnim.from } : null);
 
     var id = ev.id;
     if (opts.replay) {
       animTimer = setTimeout(function () { replaying = false; pb.finished(id); }, 250);
+      return;
+    }
+
+    // 相手の非公開行動は演出を見せず、CPU対戦では短い待機後に自動で次のイベントへ進める
+    if (SBC.Describe.isHidden(ev, revealedFor)) {
+      animTimer = setTimeout(function () {
+        pb.finished(id);
+        if (mode === 'cpu' && !pb.isReviewing() && !pb.paused) pb.next(id);
+      }, 450);
       return;
     }
 

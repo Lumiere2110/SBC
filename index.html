@@ -4,7 +4,7 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>SBC — サイバーセキュリティ・カードバトル</title>
-<link rel="stylesheet" href="css/style.css?v=20261223">
+<link rel="stylesheet" href="css/style.css?v=20261223b">
 </head>
 <body>
 
@@ -132,6 +132,7 @@
       <li><b>PCとAPの上限</b>：初期PCは1台（最大AP 6）。『PC召喚・入替』で正常なPCを増やすと<b>1台につき最大APが+2</b>（最大3台・AP10）増えます。乗っ取られた古いPCはAP上限に貢献しなくなり、相手のサーバー攻撃の踏み台（+1ダメージ）になりますが、『PC召喚・入替』で捨てて新品に入れ替えたり『EDR』で修復できます。</li>
       <li><b>実際のサイバー攻撃と多層防御</b>：DDoS（次ターンAP減）、SQLインジェクション（通常FWを貫通・WAFで完全防御）、ランサムウェア（乗っ取りPCから横展開で5ダメージ＆FW貫通）など、攻撃ごとの特徴に応じた対策が必要です。</li>
       <li><b>受信トレイとメール攻撃</b>：ターン開始時に確率でランダムメールが届きます。正規メールを受け入れるとカード・有力な情報・APが手に入りますが、詐欺メールや相手からの『フィッシング』『ソーシャルエンジニアリング』を開くとAP減少やPC乗っ取りなどの被害を受けます。開く前に『メール解析』カードで中身を安全に調べられます。</li>
+      <li><b>相手の行動は非公開</b>：自分の視点からは、相手が使ったカード・使用済みカード置き場・待機中の防御（FW／WAF）・メール操作などの行動内容は見えません。実際に攻撃を受けたときや、自分の攻撃が防御に当たったときに初めて結果が分かります。</li>
       <li>ターン終了時に残ったAPは、<b>相手のターン中の防御・カウンター</b>に使えます。</li>
       <li>起きたことは1つずつ表示されます。「次へ」で進み、「戻る」で直前の説明を見直せます（ゲームの状態は戻りません）。進行速度は右上で「手動・標準・高速」から選べます。</li>
     </ul>
@@ -168,24 +169,24 @@
 </div>
 
 <!-- ロジック（画面に依存しない） -->
-<script src="js/config.js?v=20261223"></script>
-<script src="js/cards.js?v=20261223"></script>
-<script src="js/player.js?v=20261223"></script>
-<script src="js/hp.js?v=20261223"></script>
-<script src="js/ap.js?v=20261223"></script>
-<script src="js/deck.js?v=20261223"></script>
-<script src="js/mail.js?v=20261223"></script>
-<script src="js/effects.js?v=20261223"></script>
-<script src="js/turn.js?v=20261223"></script>
-<script src="js/victory.js?v=20261223"></script>
-<script src="js/game.js?v=20261223"></script>
+<script src="js/config.js?v=20261223b"></script>
+<script src="js/cards.js?v=20261223b"></script>
+<script src="js/player.js?v=20261223b"></script>
+<script src="js/hp.js?v=20261223b"></script>
+<script src="js/ap.js?v=20261223b"></script>
+<script src="js/deck.js?v=20261223b"></script>
+<script src="js/mail.js?v=20261223b"></script>
+<script src="js/effects.js?v=20261223b"></script>
+<script src="js/turn.js?v=20261223b"></script>
+<script src="js/victory.js?v=20261223b"></script>
+<script src="js/game.js?v=20261223b"></script>
 <!-- 演出（イベントの説明文と再生） -->
-<script src="js/describe.js?v=20261223"></script>
-<script src="js/playback.js?v=20261223"></script>
+<script src="js/describe.js?v=20261223b"></script>
+<script src="js/playback.js?v=20261223b"></script>
 <!-- CPU の考え方 -->
-<script src="js/ai.js?v=20261223"></script>
+<script src="js/ai.js?v=20261223b"></script>
 <!-- 画面表示 -->
-<script src="js/ui.js?v=20261223"></script>
+<script src="js/ui.js?v=20261223b"></script>
 
 <div id="repo-name-badge" aria-hidden="true" style="position:fixed;left:6px;bottom:4px;z-index:2147483647;font:11px/1.2 system-ui,sans-serif;color:#888;opacity:.7;pointer-events:none;user-select:none;letter-spacing:.02em">SBC</div>
 </body>

@@ -41,7 +41,7 @@ test('初期HP10・手番プレイヤーはAP6', () => {
   assert.strictEqual(g.state.players[0].ap, 6);
 });
 test('APが足りないカードは使えない', () => {
-  const g = setup(['strong_attack', 'strong_attack', 'basic_attack'], []);
+  const g = setup(['malware', 'malware', 'brute_force'], []);
   g.state.players[0].ap = 2;
   const r = g.playCard(0);
   assert.strictEqual(r.ok, false);
@@ -57,7 +57,7 @@ test('回復はHP上限10を超えない', () => {
 console.log('[3] ターン交代');
 test('ターン終了で相手の番になり、APは6にリセット（加算しない）', () => {
   const g = setup([], []);
-  g.state.deck.push('basic_attack'); // 引き分け判定にならないように
+  g.state.deck.push('brute_force'); // 引き分け判定にならないように
   g.state.players[1].ap = 4;          // 前のターンの残り
   g.endTurn();
   assert.strictEqual(g.state.current, 1);
@@ -65,49 +65,55 @@ test('ターン終了で相手の番になり、APは6にリセット（加算�
   assert.strictEqual(g.state.players[1].ap, 6);
 });
 
-console.log('[4] 基本攻撃・強力攻撃');
-test('基本攻撃：相手に2ダメージ、AP-2、使用済みへ', () => {
-  const g = setup(['basic_attack'], []);
+console.log('[4] ブルートフォース攻撃・マルウェア感染');
+test('抽象的な「基本攻撃」「強力攻撃」は削除されている', () => {
+  assert.strictEqual(SBC.CARDS.basic_attack, undefined);
+  assert.strictEqual(SBC.CARDS.strong_attack, undefined);
+  assert.ok(SBC.CARDS.brute_force);
+  assert.ok(SBC.CARDS.malware);
+});
+test('ブルートフォース攻撃：相手に2ダメージ、AP-2、使用済みへ', () => {
+  const g = setup(['brute_force'], []);
   g.playCard(0);
   assert.strictEqual(g.state.phase, 'response');
   g.pass();
   assert.strictEqual(g.state.players[1].hp, 8);
   assert.strictEqual(g.state.players[0].ap, 4);
   assert.deepStrictEqual(g.state.players[0].hand, []);
-  assert.deepStrictEqual(g.state.players[0].discard, ['basic_attack']);
+  assert.deepStrictEqual(g.state.players[0].discard, ['brute_force']);
 });
-test('強力攻撃：相手に4ダメージ、AP-3', () => {
-  const g = setup(['strong_attack'], []);
+test('マルウェア感染：相手に3ダメージ、AP-3', () => {
+  const g = setup(['malware'], []);
   g.playCard(0); g.pass();
-  assert.strictEqual(g.state.players[1].hp, 6);
+  assert.strictEqual(g.state.players[1].hp, 7);
   assert.strictEqual(g.state.players[0].ap, 3);
 });
 
 console.log('[5] 防御・カウンター');
 test('ファイアウォール（自分のターンに設置）：次の攻撃を2軽減し、効果は1回で消える', () => {
-  const g = setup(['basic_attack', 'strong_attack'], ['firewall']);
+  const g = setup(['brute_force', 'malware'], ['firewall']);
   g.state.current = 1; g.state.players[1].ap = 6;
   g.playCard(0); // P2がファイアウォールを設置
   assert.strictEqual(g.state.players[1].shield, 2);
   g.state.current = 0;
-  g.playCard(1); g.pass(); // 強力攻撃4 → 2
-  assert.strictEqual(g.state.players[1].hp, 8);
+  g.playCard(1); g.pass(); // マルウェア3 → 1
+  assert.strictEqual(g.state.players[1].hp, 9);
   assert.strictEqual(g.state.players[1].shield, 0);
-  g.playCard(0); g.pass(); // 基本攻撃2 → そのまま
-  assert.strictEqual(g.state.players[1].hp, 6);
+  g.playCard(0); g.pass(); // ブルートフォース2 → そのまま
+  assert.strictEqual(g.state.players[1].hp, 7);
 });
 test('ファイアウォール（攻撃を受けたときに使用）：その攻撃を2軽減、防御側のAPを消費', () => {
-  const g = setup(['strong_attack'], ['firewall']);
+  const g = setup(['malware'], ['firewall']);
   g.state.players[1].ap = 3;
   g.playCard(0);
   assert.strictEqual(g.checkCard(1, 0), null);
   g.playCard(0);
-  assert.strictEqual(g.state.players[1].hp, 8);
+  assert.strictEqual(g.state.players[1].hp, 9);
   assert.strictEqual(g.state.players[1].ap, 1);
   assert.strictEqual(g.state.phase, 'main');
 });
 test('反撃プログラム：攻撃を防ぎ、相手に1ダメージ', () => {
-  const g = setup(['strong_attack'], ['counter_program']);
+  const g = setup(['malware'], ['counter_program']);
   g.state.players[1].ap = 2;
   g.playCard(0); g.playCard(0);
   assert.strictEqual(g.state.players[1].hp, 10);
@@ -118,14 +124,14 @@ test('反撃プログラムは自分のターンには使えない', () => {
   assert.match(g.checkCard(0, 0), /攻撃を受けたとき/);
 });
 test('バックアップ・攻撃カードは防御タイミングには使えない', () => {
-  const g = setup(['basic_attack'], ['backup', 'basic_attack']);
+  const g = setup(['brute_force'], ['backup', 'brute_force']);
   g.state.players[1].ap = 6;
   g.playCard(0);
   assert.ok(g.checkCard(1, 0));
   assert.ok(g.checkCard(1, 1));
 });
 test('攻撃1回につき防御・カウンターは1回だけ', () => {
-  const g = setup(['basic_attack'], ['firewall', 'firewall']);
+  const g = setup(['brute_force'], ['firewall', 'firewall']);
   g.state.players[1].ap = 6;
   g.playCard(0); g.playCard(0);
   assert.strictEqual(g.state.phase, 'main');       // 1回使った時点で攻撃は確定
@@ -133,13 +139,13 @@ test('攻撃1回につき防御・カウンターは1回だけ', () => {
   assert.strictEqual(g.state.players[1].hp, 10);   // 2-2=0ダメージ
 });
 test('防御タイミング中は攻撃側は行動・ターン終了できない', () => {
-  const g = setup(['basic_attack', 'basic_attack'], []);
+  const g = setup(['brute_force', 'brute_force'], []);
   g.playCard(0);
   assert.strictEqual(g.endTurn().ok, false);
   assert.strictEqual(g.accessServer().ok, false);
 });
 test('防御側のAPが0なら防御カードは使えない', () => {
-  const g = setup(['basic_attack'], ['firewall']);
+  const g = setup(['brute_force'], ['firewall']);
   g.state.players[1].ap = 0;
   g.playCard(0);
   assert.match(g.checkCard(1, 0), /AP/);
@@ -147,7 +153,7 @@ test('防御側のAPが0なら防御カードは使えない', () => {
 
 test('防御は前のターンの残りAPを消費し、足りなければ防御できない', () => {
   // プレイヤー2が自分のターンでAPを4使い、2残してターン終了
-  const g = setup(['basic_attack'], ['basic_attack', 'basic_attack', 'firewall', 'counter_program']);
+  const g = setup(['brute_force'], ['brute_force', 'brute_force', 'firewall', 'counter_program']);
   g.state.current = 1; g.state.players[1].ap = 6;
   g.playCard(0); g.pass(); g.playCard(0); g.pass();
   assert.strictEqual(g.state.players[1].ap, 2);
@@ -155,7 +161,7 @@ test('防御は前のターンの残りAPを消費し、足りなければ防御
   g.endTurn();
   assert.strictEqual(g.state.players[1].ap, 2);       // ターンが終わっても残りAPはそのまま
   // プレイヤー1の攻撃に、残りAP2でファイアウォール
-  g.state.players[0].hand = ['basic_attack', 'basic_attack'];
+  g.state.players[0].hand = ['brute_force', 'brute_force'];
   g.playCard(0);
   g.playCard(0);                                       // ファイアウォール
   assert.strictEqual(g.state.players[1].ap, 0);       // 残りAPを消費
@@ -202,7 +208,7 @@ test('相手のターンには中央サーバーにアクセスできない', ()
 
 console.log('[7] 勝敗判定と再戦');
 test('HPが0以下で勝利', () => {
-  const g = setup(['strong_attack'], []);
+  const g = setup(['malware'], []);
   g.state.players[1].hp = 3;
   g.playCard(0); g.pass();
   assert.strictEqual(g.state.winner, 0);
@@ -210,7 +216,7 @@ test('HPが0以下で勝利', () => {
   assert.strictEqual(g.endTurn().ok, false);
 });
 test('反撃プログラムで攻撃側が倒れることもある', () => {
-  const g = setup(['basic_attack'], ['counter_program']);
+  const g = setup(['brute_force'], ['counter_program']);
   g.state.players[0].hp = 1; g.state.players[1].ap = 2;
   g.playCard(0); g.playCard(0);
   assert.strictEqual(g.state.winner, 1);
@@ -222,7 +228,7 @@ test('山札が空で攻撃カードが誰にもなければ引き分け', () =>
   assert.strictEqual(g.state.winner, 'draw');
 });
 test('再戦（reset）で初期状態に戻る', () => {
-  const g = setup(['strong_attack'], []);
+  const g = setup(['malware'], []);
   g.state.players[1].hp = 1;
   g.playCard(0); g.pass();
   g.reset();
@@ -234,22 +240,22 @@ test('再戦（reset）で初期状態に戻る', () => {
 console.log('[8] イベント（ステップ進行のための記録）');
 const types = (g) => g.state.events.map((e) => e.type);
 test('攻撃→パス：カード使用・攻撃対象・ダメージ計算・HP変化の順', () => {
-  const g = setup(['strong_attack'], []);
+  const g = setup(['malware'], []);
   g.playCard(0); g.pass();
   assert.deepStrictEqual(types(g), ['cardUsed', 'attackDeclared', 'pass', 'damageCalc', 'hpChange']);
   const hp = g.state.events[4];
-  assert.deepStrictEqual([hp.before, hp.after, hp.player], [10, 6, 1]);
+  assert.deepStrictEqual([hp.before, hp.after, hp.player], [10, 7, 1]);
 });
 test('ファイアウォールで防御：防御イベントのあとにダメージ計算', () => {
-  const g = setup(['strong_attack'], ['firewall']);
+  const g = setup(['malware'], ['firewall']);
   g.state.players[1].ap = 2;
   g.playCard(0); g.playCard(0);
   assert.deepStrictEqual(types(g), ['cardUsed', 'attackDeclared', 'cardUsed', 'shieldUp', 'damageCalc', 'hpChange']);
   const calc = g.state.events[4];
-  assert.deepStrictEqual([calc.base, calc.reduced, calc.actual], [4, 2, 2]);
+  assert.deepStrictEqual([calc.base, calc.reduced, calc.actual], [3, 2, 1]);
 });
 test('反撃：防御→ダメージ計算（0）→攻撃側のHP変化', () => {
-  const g = setup(['basic_attack'], ['counter_program']);
+  const g = setup(['brute_force'], ['counter_program']);
   g.state.players[1].ap = 2;
   g.playCard(0); g.playCard(0);
   assert.deepStrictEqual(types(g), ['cardUsed', 'attackDeclared', 'cardUsed', 'counter', 'damageCalc', 'hpChange']);
@@ -258,18 +264,18 @@ test('反撃：防御→ダメージ計算（0）→攻撃側のHP変化', () =>
   assert.strictEqual(g.state.players[0].hp, 9);
 });
 test('ダメージ計算の時点の写しはHP変化前のままで、HP変化イベントで初めて減る', () => {
-  const g = setup(['strong_attack'], []);
+  const g = setup(['malware'], []);
   g.playCard(0); g.pass();
   const calc = g.state.events[3];
   const hp = g.state.events[4];
   assert.strictEqual(calc.type, 'damageCalc');
   assert.strictEqual(hp.type, 'hpChange');
   assert.strictEqual(calc.snap.players[1].hp, 10);
-  assert.strictEqual(hp.snap.players[1].hp, 6);
-  assert.strictEqual(g.state.players[1].hp, 6);
+  assert.strictEqual(hp.snap.players[1].hp, 7);
+  assert.strictEqual(g.state.players[1].hp, 7);
 });
 test('各イベントの状態の写しは、あとで状態が変わっても変わらない', () => {
-  const g = setup(['basic_attack', 'basic_attack'], []);
+  const g = setup(['brute_force', 'brute_force'], []);
   g.playCard(0); g.pass();
   const snapHp = g.state.events[4].snap.players[1].hp;
   g.playCard(0); g.pass();
@@ -281,7 +287,7 @@ test('各イベントの状態の写しは、あとで状態が変わっても�
   assert.strictEqual(last.players[0].ap, g.state.players[0].ap);
 });
 test('失敗した操作はイベントを出さない（二重実行の防止）', () => {
-  const g = setup(['basic_attack'], []);
+  const g = setup(['brute_force'], []);
   g.playCard(0);
   const n = g.state.events.length;
   assert.strictEqual(g.playCard(0).ok, false); // 防御側の手札は空
@@ -289,7 +295,7 @@ test('失敗した操作はイベントを出さない（二重実行の防止�
   assert.strictEqual(g.state.events.length, n);
 });
 test('イベントの id は0から連番', () => {
-  const g = setup(['basic_attack'], []);
+  const g = setup(['brute_force'], []);
   g.playCard(0); g.pass(); g.endTurn();
   g.state.events.forEach((e, i) => assert.strictEqual(e.id, i));
 });
@@ -311,7 +317,7 @@ function fakeScreen(g) {
   return { pb, rec };
 }
 test('「次へ」を連打しても1つずつしか進まない（演出中は無視）', () => {
-  const g = setup(['strong_attack'], []);
+  const g = setup(['malware'], []);
   const { pb, rec } = fakeScreen(g);
   g.playCard(0); pb.sync();
   assert.deepStrictEqual(rec.shown, [0]);
@@ -325,7 +331,7 @@ test('「次へ」を連打しても1つずつしか進まない（演出中は�
   assert.strictEqual(pb.isPlaying(), false);
 });
 test('「戻る」は説明を見るだけで、ゲームの状態は変わらない', () => {
-  const g = setup(['basic_attack'], []);
+  const g = setup(['brute_force'], []);
   const { pb, rec } = fakeScreen(g);
   g.playCard(0); g.pass(); pb.sync();
   [0, 1, 2].forEach((i) => { pb.finished(i); pb.next(i); });
@@ -339,7 +345,7 @@ test('「戻る」は説明を見るだけで、ゲームの状態は変わら�
   assert.strictEqual(rec.shown[rec.shown.length - 1], '3r');
 });
 test('手動では自動で進まない／標準・高速は待ってから自動で進む', () => {
-  const g = setup(['basic_attack'], []);
+  const g = setup(['brute_force'], []);
   const { pb, rec } = fakeScreen(g);
   g.playCard(0); pb.sync(); pb.finished(0);
   assert.strictEqual(rec.timers.length, 0);
@@ -351,7 +357,7 @@ test('手動では自動で進まない／標準・高速は待ってから自�
   assert.strictEqual(rec.timers[rec.timers.length - 1].ms, 700);
 });
 test('「戻る」で過去を見ている間は自動で進まない', () => {
-  const g = setup(['basic_attack'], []);
+  const g = setup(['brute_force'], []);
   const { pb, rec } = fakeScreen(g);
   pb.setSpeed('fast');
   g.playCard(0); pb.sync(); pb.finished(0);
@@ -361,7 +367,7 @@ test('「戻る」で過去を見ている間は自動で進まない', () => {
   assert.deepStrictEqual(rec.shown, [0, 1]);
 });
 test('一時停止（setPaused）中は自動で進まず、解除すると再開する', () => {
-  const g = setup(['basic_attack'], []);
+  const g = setup(['brute_force'], []);
   const { pb, rec } = fakeScreen(g);
   pb.setSpeed('fast');
   g.playCard(0); pb.sync(); pb.finished(0);
@@ -373,7 +379,7 @@ test('一時停止（setPaused）中は自動で進まず、解除すると再�
   assert.deepStrictEqual(rec.shown, [0, 1]);
 });
 test('ファイアウォールでダメージ0になったときの説明とログ', () => {
-  const g = setup(['basic_attack'], ['firewall']);
+  const g = setup(['brute_force'], ['firewall']);
   g.state.players[1].ap = 2;
   g.playCard(0); g.playCard(0);
   const hp = g.state.events.find((e) => e.type === 'hpChange');
@@ -382,13 +388,31 @@ test('ファイアウォールでダメージ0になったときの説明とロ�
   assert.ok(SBC.Describe.logLines(hp, 0).join().includes('ダメージは0でした'));
 });
 test('すべてのイベントに説明文がある', () => {
-  const g = setup(['basic_attack', 'firewall', 'backup', 'acquire'], ['counter_program']);
+  const g = setup(['brute_force', 'firewall', 'backup', 'acquire'], ['counter_program']);
   g.state.players[1].ap = 2;
   g.playCard(0); g.playCard(0);                 // 攻撃 → 反撃
   g.playCard(0); g.playCard(0); g.accessServer(); g.endTurn();
   g.state.events.forEach((e) => {
     assert.ok(SBC.Describe.lines(e, 0).length > 0, e.type);
     assert.ok(SBC.Describe.title(e) !== e.type, e.type);
+  });
+});
+test('自分の視点からは相手の非公開行動（FW設置・フィッシング送信・PC召喚など）を見れない', () => {
+  const g = setup([], ['firewall', 'phishing', 'summon_pc']);
+  g.endTurn(); // P2のターンへ
+  g.playCard(0); // P2がFW展開
+  g.playCard(0); // P2がフィッシング送信
+  g.playCard(0, { mode: 'add' }); // P2がPC召喚
+  g.endTurn(); // P1のターンへ戻る
+  // P1（viewer = 0）の視点では、P2の非公開行動はログに出ず、説明も非公開になる
+  const p2Events = g.state.events.filter((e) => e.type !== 'turnChange');
+  assert.ok(p2Events.length > 0);
+  p2Events.forEach((e) => {
+    assert.strictEqual(SBC.Describe.isHidden(e, 0), true, e.type + ' はP1から非公開のはず');
+    assert.deepStrictEqual(SBC.Describe.logLines(e, 0), [], e.type + ' はP1のログに出ないはず');
+    assert.strictEqual(SBC.Describe.title(e, 0), '相手の行動（非公開）');
+    // 本人（viewer = 1）からは見える
+    assert.strictEqual(SBC.Describe.isHidden(e, 1), false, e.type + ' はP2本人からは見えるはず');
   });
 });
 test('取得したカード名は本人にしか見えない', () => {
@@ -419,23 +443,23 @@ test('CPU どうしで300試合：行動はすべて成功し、必ず決着す�
   }
 });
 test('攻撃を受けたら反撃プログラム → ファイアウォール → 防御しない の順で選ぶ', () => {
-  let g = setup(['basic_attack'], ['firewall', 'counter_program']);
+  let g = setup(['brute_force'], ['firewall', 'counter_program']);
   g.state.players[1].ap = 2; g.playCard(0);
   assert.deepStrictEqual(SBC.AI.decide(g, 1), { type: 'play', handIndex: 1 });
-  g = setup(['basic_attack'], ['backup', 'firewall']);
+  g = setup(['brute_force'], ['backup', 'firewall']);
   g.state.players[1].ap = 2; g.playCard(0);
   assert.deepStrictEqual(SBC.AI.decide(g, 1), { type: 'play', handIndex: 1 });
-  g = setup(['basic_attack'], ['firewall']);
+  g = setup(['brute_force'], ['firewall']);
   g.state.players[1].ap = 0; g.playCard(0);
   assert.deepStrictEqual(SBC.AI.decide(g, 1), { type: 'pass' });
 });
 test('倒せるときは防御用のAPを残さずに攻撃する', () => {
-  const g = setup([], ['basic_attack', 'counter_program']);
+  const g = setup([], ['brute_force', 'counter_program']);
   g.state.current = 1; g.state.players[1].ap = 2; g.state.players[0].hp = 2;
   assert.deepStrictEqual(SBC.AI.decide(g, 1), { type: 'play', handIndex: 0 });
 });
 test('倒せないときは、反撃プログラム用にAPを2残す', () => {
-  const g = setup([], ['basic_attack', 'counter_program']);
+  const g = setup([], ['brute_force', 'counter_program']);
   g.state.current = 1; g.state.players[1].ap = 2;
   assert.deepStrictEqual(SBC.AI.decide(g, 1), { type: 'end' });
 });
@@ -502,7 +526,7 @@ test('PC召喚でPCが増え、最大APが6→8→10と上昇する', () => {
   assert.strictEqual(SBC.AP.maxFor(g.state.players[0]), 10);
 });
 test('PC攻撃で乗っ取り状態になり最大AP低下→PC召喚・入替で古いPCを捨てて新品に交換', () => {
-  const g = setup(['basic_attack'], ['summon_pc']);
+  const g = setup(['brute_force'], ['summon_pc']);
   g.playCard(0, { targetType: 'pc', pcIndex: 0 });
   g.pass();
   assert.strictEqual(g.state.players[1].pcs[0].status, 'hijacked');
@@ -516,7 +540,7 @@ test('PC攻撃で乗っ取り状態になり最大AP低下→PC召喚・入替�
   assert.strictEqual(SBC.AP.maxFor(g.state.players[1]), 6);
 });
 test('EDRでPCへの攻撃を防ぎ、自ターンなら乗っ取りPCを修復できる', () => {
-  const g = setup(['basic_attack', 'basic_attack'], ['edr', 'edr']);
+  const g = setup(['brute_force', 'brute_force'], ['edr', 'edr']);
   g.state.players[1].ap = 2;
   g.playCard(0, { targetType: 'pc', pcIndex: 0 });
   assert.strictEqual(g.playCard(0).ok, true); // EDR防御
@@ -561,7 +585,7 @@ test('DDoS攻撃で次ターンの回復APが減少し、ランサムウェア�
 test('ランダムイベントでメールが届き、正規メールは報酬・詐欺メールはペナルティ', () => {
   // 必ずランダムメールが届き(0.1 < 0.6)、legit_card(0.1 < 0.24)になる乱数
   const g = new SBC.Game({ rng: () => 0.1 });
-  g.state.players[0].hand = ['basic_attack'];
+  g.state.players[0].hand = ['brute_force'];
   g.state.players[1].hand = [];
   g.endTurn();
   assert.strictEqual(g.state.players[1].inbox.length, 1);
@@ -578,7 +602,7 @@ test('ランダムイベントでメールが届き、正規メールは報酬�
   assert.strictEqual(g.state.players[1].ap, apBefore - 2);
 });
 test('フィッシング＆ソーシャルエンジニアリングで相手へメール送信・メール解析で判別・削除回避', () => {
-  const g = setup(['phishing', 'social_eng'], ['mail_scan', 'basic_attack']);
+  const g = setup(['phishing', 'social_eng'], ['mail_scan', 'brute_force']);
   assert.strictEqual(g.playCard(0).ok, true); // phishing送信
   assert.strictEqual(g.playCard(0).ok, true); // social_eng送信
   assert.strictEqual(g.state.players[1].inbox.length, 2);
