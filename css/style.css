@@ -119,17 +119,99 @@ button { font: inherit; }
 .shield.overload { border-color: var(--special); color: #fde68a; background: rgba(250, 204, 21, .12); }
 .shield.weak { border-color: var(--counter); color: #e9d5ff; background: rgba(192, 132, 252, .16); }
 
-/* ---------- ネットワーク領域（プレイヤー盤面内） ---------- */
+/* ---------- ネットワーク・設置カードエリア（TCGフィールド） ---------- */
 .network-zone {
-  margin: 6px 0; padding: 6px 8px; border-radius: 8px;
-  border: 1px solid rgba(34, 211, 238, .35);
-  background: linear-gradient(90deg, rgba(34, 211, 238, .08), rgba(59, 130, 246, .06));
+  margin: 6px 0; padding: 7px 8px; border-radius: 8px;
+  border: 1px solid rgba(34, 211, 238, .4);
+  background: linear-gradient(135deg, rgba(10, 30, 56, .88), rgba(8, 22, 42, .8));
 }
 .network-head {
   display: flex; justify-content: space-between; align-items: center;
   font-size: 11px; font-weight: bold; color: var(--cyan); letter-spacing: .04em;
+  margin-bottom: 5px;
 }
 .network-sub { font-size: 10px; font-weight: normal; color: var(--muted); }
+.field-cards {
+  display: flex; flex-wrap: wrap; gap: 7px; align-items: stretch;
+  min-height: 76px; padding: 4px; border-radius: 6px;
+  background: rgba(0, 0, 0, .28); border: 1px dashed rgba(80, 200, 255, .22);
+}
+.field-empty {
+  flex: 1; display: flex; align-items: center; justify-content: center;
+  font-size: 11px; color: var(--muted); text-align: center; padding: 6px;
+}
+.field-card {
+  --tc: var(--defense);
+  position: relative;
+  width: 78px; min-height: 82px; padding: 5px 4px;
+  border-radius: 8px; display: flex; flex-direction: column; align-items: center; justify-content: space-between;
+  text-align: center; transition: transform .2s, box-shadow .2s;
+}
+.field-card.faceup {
+  border: 2px solid var(--tc);
+  background: linear-gradient(160deg, color-mix(in srgb, var(--tc) 26%, #07121f) 0%, #07121f 68%);
+  box-shadow: 0 0 12px color-mix(in srgb, var(--tc) 55%, transparent);
+  animation: fieldGlow 2s ease-in-out infinite;
+}
+.field-card.t-defense { --tc: var(--defense); }
+.field-card.t-special { --tc: var(--special); }
+.field-card.t-counter { --tc: var(--counter); }
+.field-card.t-attack { --tc: var(--attack); }
+@keyframes fieldGlow {
+  50% { box-shadow: 0 0 18px color-mix(in srgb, var(--tc) 80%, transparent); }
+}
+.field-card.faceup .fc-icon { color: var(--tc); filter: drop-shadow(0 0 5px var(--tc)); }
+.field-card.faceup .fc-name { font-size: 10px; font-weight: bold; color: var(--text); line-height: 1.2; }
+.field-card.faceup .fc-state {
+  font-size: 9px; font-weight: bold; padding: 0 5px; border-radius: 6px;
+  background: rgba(74, 222, 128, .22); color: #bbf7d0; border: 1px solid rgba(74, 222, 128, .5);
+}
+.field-card.facedown {
+  border: 2px solid rgba(127, 163, 184, .65);
+  background: repeating-linear-gradient(135deg, #0b243d 0 6px, #123456 6px 12px);
+  box-shadow: 0 0 10px rgba(80, 200, 255, .25);
+  justify-content: center; gap: 3px;
+}
+.field-card.facedown .fc-back-mark { font-size: 20px; font-weight: 900; color: var(--cyan); text-shadow: 0 0 8px var(--cyan); }
+.field-card.facedown .fc-back-label { font-size: 9px; color: var(--muted); }
+/* 効果終了時に使用済み置き場へ移動するアニメーション */
+.field-card.exiting {
+  animation: cardToDiscard .85s ease-in forwards !important;
+  border-color: var(--special) !important;
+  box-shadow: 0 0 22px var(--special) !important;
+}
+@keyframes cardToDiscard {
+  0% { transform: scale(1.06) translateY(0); opacity: 1; }
+  35% { transform: scale(1.12) translateY(-6px); opacity: 1; }
+  100% { transform: scale(.5) translateY(48px); opacity: 0; }
+}
+
+/* ---------- 短い通知トースト＆コンパクト通知バー ---------- */
+.toast {
+  position: fixed; top: 54px; left: 50%; transform: translateX(-50%);
+  z-index: 90; padding: 7px 16px; border-radius: 20px;
+  background: rgba(6, 20, 38, .94); border: 1px solid var(--cyan);
+  box-shadow: 0 0 18px rgba(34, 211, 238, .45);
+  font-size: 13px; font-weight: bold; color: var(--text);
+  pointer-events: none; white-space: nowrap;
+  animation: toastIn .25s ease-out;
+}
+.toast.tone-dmg { border-color: var(--danger); box-shadow: 0 0 18px rgba(255, 77, 109, .55); }
+.toast.tone-heal { border-color: #38bdf8; box-shadow: 0 0 18px rgba(56, 189, 248, .55); }
+.toast.tone-def { border-color: var(--defense); box-shadow: 0 0 18px rgba(59, 130, 246, .55); }
+.toast.tone-warn, .toast.tone-mail { border-color: var(--special); box-shadow: 0 0 18px rgba(250, 204, 21, .5); }
+@keyframes toastIn { from { opacity: 0; transform: translate(-50%, -8px); } to { opacity: 1; transform: translate(-50%, 0); } }
+
+.notice-bar {
+  display: flex; align-items: center; gap: 8px;
+  padding: 6px 8px; border-radius: 8px;
+  border: 1px solid var(--line); background: rgba(0, 0, 0, .3);
+  margin-top: auto;
+}
+.recent-notice {
+  flex: 1; min-width: 0; font-size: 11px; color: #bfefff;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
 .zone-box-label { font-size: 10px; color: var(--muted); text-transform: uppercase; letter-spacing: .06em; margin-bottom: 2px; }
 
 /* ---------- 受信トレイ・取得情報 ---------- */

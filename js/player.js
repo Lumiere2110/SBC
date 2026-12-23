@@ -19,7 +19,8 @@ SBC.Player = {
       pcs: pcs,                           // 所持しているPCの配列（status: 'normal' | 'hijacked'）
       nextPcId: SBC.Config.INITIAL_PCS + 1,
       hand: [],                           // 手札（カードidの配列）
-      discard: [],                        // 使用済みカード置き場（カードidの配列・公開）
+      field: [],                          // フィールド設置カード（SBC.Field で管理）
+      discard: [],                        // 使用済みカード置き場（カードidの配列・両者に公開）
       shield: 0,                          // ファイアウォールで待機中のダメージ軽減量
       waf: 0,                             // WAFで待機中のダメージ軽減量（SQLi完全防御）
       overload: 0,                        // DDoSによる次ターン開始時のAP減少量

@@ -15,6 +15,7 @@ SBC.Game.prototype = {
   reset: function () {
     var rng = this.options.rng;
     SBC.Mail.resetCounter();
+    SBC.Field.resetCounter();
     this.state = {
       players: [],
       deck: SBC.Deck.create(rng),
@@ -68,6 +69,7 @@ SBC.Game.prototype = {
           inbox: p.inbox.map(SBC.Mail.clone),
           intel: p.intel.slice(),
           hand: p.hand.slice(),
+          field: p.field.map(SBC.Field.clone),
           discard: p.discard.slice()
         };
       }),
@@ -207,6 +209,7 @@ SBC.Game.prototype = {
 
     if (actionId !== 'sec_detect' && s.central.honeypots[enemyIdx] > 0) {
       s.central.honeypots[enemyIdx]--;
+      var usedHp = SBC.Field.consumeOneByKind(enemy, 'honeypot');
       var drained = SBC.AP.lose(player, 1);
       var alertText = 'ハニーポット検知：相手が【' + roomName + '】で「' + label + '」を実行！';
       this.addIntel(enemy, alertText);
@@ -218,6 +221,16 @@ SBC.Game.prototype = {
         actionLabel: label,
         apLost: drained
       });
+      if (usedHp) {
+        this.emit({
+          type: 'cardDiscardedFromField',
+          player: enemyIdx,
+          cardId: usedHp.cardId,
+          uid: usedHp.uid,
+          zone: usedHp.zone,
+          reason: 'honeypot_triggered'
+        });
+      }
     }
   },
 
@@ -428,6 +441,7 @@ SBC.Game.prototype = {
       case 'sec_detect':
         var disarmed = s.central.honeypots[enemyIdx];
         s.central.honeypots[enemyIdx] = 0;
+        var disarmedCards = SBC.Field.consumeByKind(enemy, 'honeypot');
         var enemyAccesses = s.central.accessHistory.filter(function (h) { return h.player === enemyIdx; })
           .slice(-3).reverse()
           .map(function (h) { return 'T' + h.turn + '【' + h.roomName + '】' + h.label; });
@@ -440,6 +454,17 @@ SBC.Game.prototype = {
           disarmed: disarmed,
           accesses: enemyAccesses,
           summary: detSummary
+        });
+        var selfGame = this;
+        disarmedCards.forEach(function (fc) {
+          selfGame.emit({
+            type: 'cardDiscardedFromField',
+            player: enemyIdx,
+            cardId: fc.cardId,
+            uid: fc.uid,
+            zone: fc.zone,
+            reason: 'disarmed'
+          });
         });
         break;
 
@@ -498,7 +523,15 @@ SBC.Game.prototype = {
     var apBefore = player.ap;
     SBC.AP.spend(player, def.ap);
     player.hand.splice(handIndex, 1);
-    player.discard.push(id);
+
+    // 設置型防御カード（ファイアウォール／WAF／ハニーポット）はフィールドへ設置し、
+    // それ以外（攻撃・回復・カウンター・即時処理）は処理後に使用済み置き場へ移動する
+    var deployable = SBC.Field.isDeployable(def);
+    var placedEntry = null;
+    if (deployable) {
+      placedEntry = SBC.Field.place(player, id);
+    }
+
     this.emit({
       type: 'cardUsed',
       player: idx,
@@ -506,15 +539,19 @@ SBC.Game.prototype = {
       apBefore: apBefore,
       apAfter: player.ap,
       response: isResponse,
+      deployed: deployable,
+      fieldUid: placedEntry ? placedEntry.uid : null,
       target: target || null
     });
 
     var handler = SBC.Effects[def.effect.kind];
     if (isResponse) {
       handler.respond(this, player, def.effect, target);
+      if (!deployable) player.discard.push(id);
       this.resolveAttack();
     } else {
       handler.apply(this, player, def.effect, target);
+      if (!deployable) player.discard.push(id);
       this.updateWinner();
     }
     return { ok: true };
@@ -832,6 +869,15 @@ SBC.Game.prototype = {
           bypassFirewall: p.bypassFirewall
         });
 
+        // 効果が発動・消費されたフィールド設置カードを使用済みカード置き場へ移動
+        var consumedFieldCards = [];
+        if (r.fwReduced > 0) {
+          consumedFieldCards = consumedFieldCards.concat(SBC.Field.consumeByKind(defender, 'shield'));
+        }
+        if (r.wafBlocked || r.wafReduced > 0) {
+          consumedFieldCards = consumedFieldCards.concat(SBC.Field.consumeByKind(defender, 'waf'));
+        }
+
         this.emit({
           type: 'hpChange',
           player: p.defender,
@@ -843,7 +889,20 @@ SBC.Game.prototype = {
           fwReduced: r.fwReduced,
           wafReduced: r.wafReduced,
           wafBlocked: r.wafBlocked,
-          fwBypassed: r.fwBypassed
+          fwBypassed: r.fwBypassed,
+          consumedField: consumedFieldCards.map(function (c) { return { uid: c.uid, cardId: c.cardId }; })
+        });
+
+        var selfRes = this;
+        consumedFieldCards.forEach(function (fc) {
+          selfRes.emit({
+            type: 'cardDiscardedFromField',
+            player: p.defender,
+            cardId: fc.cardId,
+            uid: fc.uid,
+            zone: fc.zone,
+            reason: r.wafBlocked ? 'waf_blocked' : 'defense_used'
+          });
         });
 
         // 付加効果（WAF完全防御時は無効）

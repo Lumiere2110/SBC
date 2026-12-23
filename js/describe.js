@@ -112,6 +112,7 @@ SBC.Describe = (function () {
       case 'logsInvestigated': return '過去ログ調査';
       case 'tracesAnalyzed': return '攻撃痕跡解析';
       case 'honeypotPlaced': return 'ハニーポット設置';
+      case 'cardDiscardedFromField': return '設置カード終了';
       case 'intrusionDetected': return '不正アクセス検知';
       case 'centralFortified': return '中央防御強化';
       case 'draw': return ev.searchType ? 'カード検索取得' : 'カード取得';
@@ -215,7 +216,10 @@ SBC.Describe = (function () {
         L.push('🔎 FW +1（計−' + ev.shieldAfter + '）' + (ev.savedToDb ? '／DB保存済' : ''));
         if (viewer === ev.player) L.push(ev.summary);
         break;
-      case 'honeypotPlaced': L.push('🍯 ハニーポット設置完了（設置数：' + ev.count + '/' + SBC.Config.MAX_HONEYPOTS + '）'); break;
+      case 'honeypotPlaced': L.push('🍯 ハニーポットを設置（設置数：' + ev.count + '/' + SBC.Config.MAX_HONEYPOTS + '）'); break;
+      case 'cardDiscardedFromField':
+        L.push('📤 ' + name(ev.player) + 'の設置カード『' + card(ev.cardId).name + '』が効果を終え、使用済み置き場へ移動しました。');
+        break;
       case 'intrusionDetected':
         L.push(viewer === ev.player ? '📡 ' + ev.summary : '不正アクセス検知を実行');
         break;
@@ -332,6 +336,8 @@ SBC.Describe = (function () {
         return { cat: 'central', icon: '🔎', tone: 'def', who: who, text: '痕跡解析（FW+1）' };
       case 'honeypotPlaced':
         return { cat: 'central', icon: '🍯', tone: 'def', who: who, text: 'ハニーポット設置（AP3）' };
+      case 'cardDiscardedFromField':
+        return { cat: 'battle', icon: '📤', tone: 'info', who: who, text: card(ev.cardId).name + ' → 使用済みへ' };
       case 'intrusionDetected':
         return { cat: 'central', icon: '📡', tone: 'def', who: who, text: viewer === ev.player ? '検知：' + ev.summary : '不正アクセス検知' };
       case 'centralFortified':

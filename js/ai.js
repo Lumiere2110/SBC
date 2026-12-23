@@ -164,10 +164,14 @@ SBC.AI = (function () {
       if (game.checkAccess(me) === null && spare(SBC.Config.ACCESS_COST)) return { type: 'access' };
     }
 
-    // 9.5 余裕があれば手札の『ハニーポット』カード（AP3）を設置する
+    // 9.5 余裕があれば手札の『ハニーポット』カード（AP3）や防御カード（FW／WAF）をフィールドへ伏せて設置する
     if (s.central.honeypots[me] === 0) {
       var hpCard = findCard(game, me, function (d) { return d.effect.kind === 'honeypot' && spare(d.ap); });
       if (hpCard >= 0) return { type: 'play', handIndex: hpCard };
+    }
+    if (self.shield === 0 && self.waf === 0) {
+      var defSet = findCard(game, me, function (d) { return (d.effect.kind === 'shield' || d.effect.kind === 'waf') && spare(d.ap); });
+      if (defSet >= 0) return { type: 'play', handIndex: defSet };
     }
 
     // 10. 少しでもHPが減っていて余裕があれば回復

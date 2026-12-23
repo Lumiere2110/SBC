@@ -6,7 +6,7 @@ const path = require('path');
 const assert = require('assert');
 
 // ブラウザと同じ順番で読み込む
-['config', 'cards', 'player', 'hp', 'ap', 'deck', 'mail', 'central', 'effects', 'turn', 'victory', 'game']
+['config', 'cards', 'field', 'player', 'hp', 'ap', 'deck', 'mail', 'central', 'effects', 'turn', 'victory', 'game']
   .forEach((f) => require(path.join(__dirname, '..', 'js', f + '.js')));
 const SBC = globalThis.SBC;
 
@@ -246,13 +246,15 @@ test('攻撃→パス：ダメージ計算を省き、カード使用・攻撃�
   const hp = g.state.events[3];
   assert.deepStrictEqual([hp.before, hp.after, hp.player], [10, 7, 1]);
 });
-test('ファイアウォールで防御：防御イベントのあとに直接HP変化', () => {
+test('ファイアウォールで防御：防御イベントのあとに直接HP変化し、使用済みへ移動', () => {
   const g = setup(['malware'], ['firewall']);
   g.state.players[1].ap = 2;
   g.playCard(0); g.playCard(0);
-  assert.deepStrictEqual(types(g), ['cardUsed', 'attackDeclared', 'cardUsed', 'shieldUp', 'hpChange']);
+  assert.deepStrictEqual(types(g), ['cardUsed', 'attackDeclared', 'cardUsed', 'shieldUp', 'hpChange', 'cardDiscardedFromField']);
   const hp = g.state.events[4];
   assert.deepStrictEqual([hp.before, hp.after, hp.reduced, hp.amount], [10, 9, 2, 1]);
+  assert.strictEqual(g.state.players[1].field.length, 0);
+  assert.deepStrictEqual(g.state.players[1].discard, ['firewall']);
 });
 test('反撃：防御のあとに攻撃側のHP変化（ダメージ計算ステップなし）', () => {
   const g = setup(['brute_force'], ['counter_program']);
@@ -737,6 +739,64 @@ test('すべてのCENTRAL SERVERイベントに説明文がある', () => {
     assert.ok(SBC.Describe.lines(e, 1).length > 0, e.type);
     assert.ok(SBC.Describe.title(e, 0) !== e.type, e.type);
   });
+});
+
+console.log('[14] フィールド設置カードシステム（TCG方式）');
+test('ファイアウォールはフィールドに設置され、ダメージ軽減後に使用済み置き場へ移動する', () => {
+  const g = setup(['malware'], ['firewall']);
+  g.endTurn(); // P2ターン
+  assert.strictEqual(g.playCard(0).ok, true); // P2がFW設置
+  assert.strictEqual(g.state.players[1].field.length, 1);
+  assert.strictEqual(g.state.players[1].discard.length, 0);
+  const placed = g.state.players[1].field[0];
+  assert.strictEqual(placed.cardId, 'firewall');
+  assert.strictEqual(placed.owner, 1);
+  assert.strictEqual(placed.active, true);
+  assert.strictEqual(placed.faceUpForOwner, true);
+  assert.strictEqual(placed.faceDownToOpponent, true);
+  g.endTurn(); // P1ターン：マルウェア3ダメージ → FWで2軽減し1ダメージ → FWは使用済みへ
+  g.playCard(0, { targetType: 'server' }); g.pass();
+  assert.strictEqual(g.state.players[1].hp, 9);
+  assert.strictEqual(g.state.players[1].field.length, 0);
+  assert.deepStrictEqual(g.state.players[1].discard, ['firewall']);
+});
+test('SQLインジェクションに貫通されたファイアウォールは消費されずフィールドに留まり、WAFは消費されて使用済みへ', () => {
+  const g = setup(['sql_injection', 'sql_injection'], ['firewall', 'waf']);
+  g.endTurn();
+  g.playCard(0); // FW設置
+  g.endTurn();
+  g.playCard(0, { targetType: 'server' }); g.pass(); // SQLiがFW貫通 → FWはフィールドに残る
+  assert.strictEqual(g.state.players[1].field.length, 1);
+  assert.strictEqual(g.state.players[1].field[0].cardId, 'firewall');
+  // 2回目：WAFで防御 → WAFがSQLi完全ブロックして使用済みへ、FWはまだフィールドに残る
+  g.state.players[1].ap = 2;
+  g.playCard(0, { targetType: 'server' });
+  g.playCard(0); // WAF
+  assert.strictEqual(g.state.players[1].field.length, 1);
+  assert.strictEqual(g.state.players[1].field[0].cardId, 'firewall');
+  assert.deepStrictEqual(g.state.players[1].discard, ['waf']);
+});
+test('攻撃・回復・カウンターはフィールドに残らず使用済み置き場へ移動する', () => {
+  const g = setup(['brute_force', 'backup'], ['counter_program']);
+  g.state.players[1].ap = 2;
+  g.playCard(0, { targetType: 'server' }); // brute_force
+  g.playCard(0);                           // counter_program
+  g.playCard(0);                           // backup
+  assert.strictEqual(g.state.players[0].field.length, 0);
+  assert.strictEqual(g.state.players[1].field.length, 0);
+  assert.deepStrictEqual(g.state.players[0].discard, ['brute_force', 'backup']);
+  assert.deepStrictEqual(g.state.players[1].discard, ['counter_program']);
+});
+test('ハニーポットはフィールド設置管理され、発動後に使用済み置き場へ移動する', () => {
+  const g = setup(['honeypot'], []);
+  g.playCard(0);
+  assert.strictEqual(g.state.players[0].field.length, 1);
+  assert.strictEqual(g.state.players[0].field[0].cardId, 'honeypot');
+  assert.strictEqual(g.state.players[0].discard.length, 0);
+  g.endTurn();
+  g.centralAction('db_get_info'); // P1のハニーポット発動
+  assert.strictEqual(g.state.players[0].field.length, 0);
+  assert.deepStrictEqual(g.state.players[0].discard, ['honeypot']);
 });
 
 console.log(`\n${passed} 件成功` + (process.exitCode ? '（失敗あり）' : ''));

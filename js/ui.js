@@ -15,6 +15,7 @@ SBC.UI = (function () {
   var mailModalUid = null;// 開いているメール確認モーダルの mailUid
   var dragCtx = null;     // ドラッグ中のカード { handIndex, cardId }
   var animTimer = null;
+  var toastTimer = null;
   var hpRaf = null;       // HPバー演出の requestAnimationFrame ID
   var beamTimer = null;   // 攻撃光線を消すタイマー
   var replaying = false;  // 「戻る」から現在のイベントへ戻った直後の連打防止中
@@ -60,7 +61,8 @@ SBC.UI = (function () {
     apChange: 700, intelGained: 700, access: 500, draw: 700, pass: 300, turnChange: 400, gameOver: 400,
     centralAccess: 550, honeypotTriggered: 1000, infoCardGained: 700, infoSaved: 700,
     centralBlocked: 900, cardExchanged: 750, analysisComplete: 900, logsInvestigated: 800,
-    tracesAnalyzed: 800, honeypotPlaced: 750, intrusionDetected: 800, centralFortified: 800
+    tracesAnalyzed: 800, honeypotPlaced: 750, intrusionDetected: 800, centralFortified: 800,
+    cardDiscardedFromField: 900
   };
 
   // ---------- 小さな部品 ----------
@@ -123,12 +125,12 @@ SBC.UI = (function () {
   function isIdle() { return !pb.isPlaying() && !pb.isReviewing(); }
 
   // ---------- 描画 ----------
-  function render(anim) {
+  function render(anim, exitingCard) {
     if (!anim && hpRaf !== null) { cancelAnimationFrame(hpRaf); hpRaf = null; }
     var v = viewState();
     renderTurnIndicator(v);
-    renderPlayer(0, v, anim);
-    renderPlayer(1, v, anim);
+    renderPlayer(0, v, anim, exitingCard);
+    renderPlayer(1, v, anim, exitingCard);
     renderCenter(v);
     renderLog();
     renderBottom();
@@ -157,6 +159,8 @@ SBC.UI = (function () {
   function startGame(m) {
     stopCpu();
     clearTimeout(animTimer);
+    clearTimeout(toastTimer);
+    if ($('toast')) $('toast').classList.add('hidden');
     cancelFx();
     clearDropHighlights();
     replaying = false;
@@ -205,7 +209,7 @@ SBC.UI = (function () {
     return '';
   }
 
-  function renderPlayer(i, v, anim) {
+  function renderPlayer(i, v, anim, exitingCard) {
     var p = v.players[i];
     var hpShown = anim && anim.player === i ? (anim.to !== undefined ? anim.to : anim.hp) : p.hp;
     var panel = $('player-' + i);
@@ -306,24 +310,62 @@ SBC.UI = (function () {
     ap.appendChild(pips);
     panel.appendChild(ap);
 
-    // 🌐 ネットワーク領域（PC・サーバーと CENTRAL SERVER を結ぶ境界ゾーン）
+    // 🃏 設置カードエリア（サーバー近くのTCGフィールド＋ネットワーク状態）
+    // 自分の設置カードは表向き、相手の設置カードは裏向きで秘匿する
     var isSelfView = revealedFor === i;
     var netZone = el('div', 'network-zone');
     netZone.id = 'network-' + i;
     var netHead = el('div', 'network-head');
-    netHead.appendChild(el('span', '', '🌐 NETWORK'));
-    netHead.appendChild(el('span', 'network-sub', isSelfView ? 'FW・WAF' : '非公開'));
+    netHead.appendChild(el('span', '', '🛡 設置カードエリア（FIELD）'));
+    var fieldList = p.field || [];
+    netHead.appendChild(el('span', 'network-sub', fieldList.length + ' 枚' + (isSelfView ? '（表向き）' : '（裏向き・非公開）')));
     netZone.appendChild(netHead);
+
+    var fcWrap = el('div', 'field-cards');
+    fcWrap.id = 'field-' + i;
+    fieldList.forEach(function (fc) {
+      if (isSelfView) {
+        var def = SBC.CARDS[fc.cardId];
+        var fCard = el('div', 'field-card faceup t-' + def.type);
+        fCard.title = def.name + '：' + def.text;
+        var ic = el('div', 'fc-icon');
+        ic.innerHTML = SBC.CardIcons.svg(fc.cardId, 26);
+        fCard.appendChild(ic);
+        fCard.appendChild(el('div', 'fc-name', def.name));
+        fCard.appendChild(el('span', 'fc-state', fc.zone === 'central_security' ? '中央監視' : '有効'));
+        fcWrap.appendChild(fCard);
+      } else {
+        // 相手の設置カードはカードIDや種類を一切DOMに出さず裏向き表示
+        var back = el('div', 'field-card facedown');
+        back.appendChild(el('div', 'fc-back-mark', '?'));
+        back.appendChild(el('div', 'fc-back-label', '設置カード'));
+        fcWrap.appendChild(back);
+      }
+    });
+    // 効果終了して使用済み置き場へ移動するカードの退場アニメーション
+    if (exitingCard && exitingCard.player === i) {
+      var exDef = SBC.CARDS[exitingCard.cardId];
+      var exCard = el('div', 'field-card faceup exiting t-' + exDef.type);
+      var exIc = el('div', 'fc-icon');
+      exIc.innerHTML = SBC.CardIcons.svg(exitingCard.cardId, 26);
+      exCard.appendChild(exIc);
+      exCard.appendChild(el('div', 'fc-name', exDef.name));
+      exCard.appendChild(el('span', 'fc-state', '終了→墓地'));
+      fcWrap.appendChild(exCard);
+    }
+    if (!fcWrap.childNodes.length) {
+      fcWrap.appendChild(el('div', 'field-empty', isSelfView ? '防御カードをここへドロップして設置' : '設置カードなし'));
+    }
+    netZone.appendChild(fcWrap);
+
+    // ネットワーク境界の補助状態（強化FW・弱点解析・過負荷・認証流出）
     var badges = el('div', 'status-badges');
-    if (isSelfView && p.shield > 0) badges.appendChild(el('span', 'shield', '🛡 FW −' + p.shield));
-    if (isSelfView && p.waf > 0) badges.appendChild(el('span', 'shield waf', '🧱 WAF −' + p.waf));
+    if (isSelfView && p.shield > 0) badges.appendChild(el('span', 'shield', '🛡 FW軽減 −' + p.shield));
+    if (isSelfView && p.waf > 0) badges.appendChild(el('span', 'shield waf', '🧱 WAF有効 −' + p.waf));
     if (isSelfView && p.weaknessFound) badges.appendChild(el('span', 'shield weak', '🎯 次攻撃+2＆貫通'));
     if (p.overload > 0) badges.appendChild(el('span', 'shield overload', '⚡ 過負荷 −' + p.overload));
     if (p.authLeaked) badges.appendChild(el('span', 'shield warn', '🔑 認証流出'));
-    if (!badges.childNodes.length) {
-      badges.appendChild(el('span', 'empty', isSelfView ? '防御なし' : '非公開'));
-    }
-    netZone.appendChild(badges);
+    if (badges.childNodes.length) netZone.appendChild(badges);
     panel.appendChild(netZone);
 
     // 受信トレイ（本人のメールはいつでも開ける）
@@ -377,17 +419,13 @@ SBC.UI = (function () {
     if (!p.hand.length) backs.appendChild(el('span', 'empty', 'なし'));
     panel.appendChild(backs);
 
-    // 使用済みカード置き場（相手の行動を見れないルール：自分の分だけ中身を表示し、相手は枚数のみ）
-    panel.appendChild(el('div', 'zone-title', '使用済みカード置き場 ' + p.discard.length + ' 枚' + (isSelfView ? '（自分の履歴）' : '（非公開）')));
+    // 使用済みカード置き場（TCGルール：効果が終わったカードは両者に表向きで公開）
+    panel.appendChild(el('div', 'zone-title', '使用済みカード置き場 ' + p.discard.length + ' 枚（公開）'));
     var dis = el('div', 'discard');
-    if (isSelfView) {
-      p.discard.slice().reverse().forEach(function (id) {
-        var d = SBC.CARDS[id];
-        dis.appendChild(el('span', 'chip t-' + d.type, d.name));
-      });
-    } else if (p.discard.length > 0) {
-      dis.appendChild(el('span', 'empty', '相手の行動履歴は非公開です'));
-    }
+    p.discard.slice().reverse().forEach(function (id) {
+      var d = SBC.CARDS[id];
+      dis.appendChild(el('span', 'chip t-' + d.type, d.name));
+    });
     if (!p.discard.length) dis.appendChild(el('span', 'empty', 'なし'));
     panel.appendChild(dis);
   }
@@ -447,8 +485,20 @@ SBC.UI = (function () {
     });
   }
 
-  // コンパクト1行戦闘ログ（フィルタ対応＋拡大モーダル共用）
-  function buildLogRows(targetEl, filterCat) {
+  // 短い通知トースト（重要な行動を画面上部に一時表示）
+  function showToast(entry) {
+    if (!entry) return;
+    var t = $('toast');
+    if (!t) return;
+    var whoPrefix = entry.who !== null ? '【' + name(entry.who) + '】' : '';
+    t.textContent = entry.icon + ' ' + whoPrefix + entry.text;
+    t.className = 'toast tone-' + entry.tone;
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(function () { t.classList.add('hidden'); }, 2200);
+  }
+
+  // コンパクト通知バー＆詳細ログモーダル更新（フィールド中心UI・ログ依存を軽減）
+  function collectLogRows(filterCat) {
     var events = game.state.events;
     var last = lastShownIndex();
     var rows = [];
@@ -459,6 +509,12 @@ SBC.UI = (function () {
       if (filterCat !== 'all' && entry.cat !== filterCat && entry.cat !== 'system') continue;
       rows.push({ entry: entry, turn: ev.snap ? ev.snap.turnNumber : 1 });
     }
+    return rows;
+  }
+
+  function buildLogRows(targetEl, filterCat) {
+    if (!targetEl) return;
+    var rows = collectLogRows(filterCat);
     targetEl.innerHTML = '';
     if (!rows.length) {
       targetEl.appendChild(el('div', 'empty', 'ログなし'));
@@ -478,15 +534,23 @@ SBC.UI = (function () {
   }
 
   function renderLog() {
-    var last = lastShownIndex();
-    var log = $('log');
-    var prevScroll = log.scrollTop;
-    buildLogRows(log, logFilter);
-    log.scrollTop = last !== lastLogIndex ? 0 : prevScroll;
-    lastLogIndex = last;
-    if (!$('log-modal').classList.contains('hidden')) {
-      buildLogRows($('log-full'), 'all');
+    var allRows = collectLogRows('all');
+    var countEl = $('log-count');
+    if (countEl) countEl.textContent = String(allRows.length);
+    var notice = $('recent-notice');
+    if (notice) {
+      if (allRows.length > 0) {
+        var latest = allRows[allRows.length - 1].entry;
+        var whoStr = latest.who !== null ? name(latest.who) + '：' : '';
+        notice.textContent = latest.icon + ' ' + whoStr + latest.text;
+      } else {
+        notice.textContent = 'フィールドを見て戦況を確認できます';
+      }
     }
+    if (!$('log-modal').classList.contains('hidden')) {
+      buildLogRows($('log-full'), logFilter);
+    }
+    lastLogIndex = lastShownIndex();
   }
 
   // 下部：イベント表示 または 手札
@@ -619,7 +683,8 @@ SBC.UI = (function () {
       case 'analysisComplete': main = '🔬 分析'; sub = '弱点特定（+2＆FW貫通）'; break;
       case 'logsInvestigated': main = '📜 調査'; sub = '過去ログ開示'; break;
       case 'tracesAnalyzed': main = '🔎 痕跡'; sub = 'FW +1＆DB保存'; break;
-      case 'honeypotPlaced': main = '🍯 設置'; sub = 'ハニーポット (' + ev.count + ')'; break;
+      case 'honeypotPlaced': main = '🍯 設置'; sub = 'フィールドに設置 (' + ev.count + ')'; break;
+      case 'cardDiscardedFromField': main = '📤 終了'; sub = SBC.CARDS[ev.cardId].name + ' → 使用済みへ'; break;
       case 'intrusionDetected': main = '📡 検知'; sub = '罠解除 ' + ev.disarmed + '個'; break;
       case 'centralFortified': main = '🏰 強化'; sub = '中央防御 Lv.' + ev.defenseLevel; break;
       case 'turnChange': main = 'ターン ' + ev.turnNumber; sub = name(ev.to) + 'へ'; break;
@@ -706,7 +771,7 @@ SBC.UI = (function () {
         break;
       case 'self_server':
         if (def.effect.kind === 'shield' || def.effect.kind === 'waf') {
-          makeDropTarget($('network-' + me), 'ドロップ：ネットワークへ展開', {});
+          makeDropTarget($('field-' + me), 'ドロップ：フィールドへ設置', {});
         } else {
           makeDropTarget($('server-' + me), 'ドロップ：サーバーへ適用', {});
         }
@@ -739,7 +804,8 @@ SBC.UI = (function () {
         makeDropTarget($('room-vault'), def.id === 'card_search' ? 'ドロップ：種類検索' : 'ドロップ：カード取得', {});
         break;
       case 'central_security':
-        makeDropTarget($('room-security'), 'ドロップ：ハニーポット設置（AP3）', {});
+        makeDropTarget($('field-' + me), 'ドロップ：フィールドへ設置（AP3）', {});
+        makeDropTarget($('room-security'), 'ドロップ：セキュリティ管理室へ設置（AP3）', {});
         break;
       case 'central':
         if (def.id === 'intel_card') {
@@ -1114,8 +1180,16 @@ SBC.UI = (function () {
     var hpAnim = null;
     if (!opts.replay && !isHiddenEv && ev.type === 'hpChange' && ev.amount > 0) hpAnim = { player: ev.player, from: ev.before, to: ev.after };
     if (!opts.replay && !isHiddenEv && ev.type === 'heal' && ev.amount > 0) hpAnim = { player: ev.player, from: ev.hpBefore, to: ev.hpAfter };
-    // HP変化時は減少分（赤）・増加分（青）の差分バー付きで即座に描画する
-    render(hpAnim ? hpAnim : null);
+    var exitingCard = (!opts.replay && !isHiddenEv && ev.type === 'cardDiscardedFromField')
+      ? { player: ev.player, cardId: ev.cardId, uid: ev.uid }
+      : null;
+    // HP変化時は減少分（赤）・増加分（青）の差分バー、設置終了時は退場アニメーション付きで描画
+    render(hpAnim ? hpAnim : null, exitingCard);
+
+    if (!opts.replay && !isHiddenEv) {
+      var toastEntry = SBC.Describe.logEntry(ev, revealedFor);
+      if (toastEntry && toastEntry.tone !== 'turn') showToast(toastEntry);
+    }
 
     var id = ev.id;
     if (opts.replay) {
@@ -1282,7 +1356,7 @@ SBC.UI = (function () {
       });
     });
     $('btn-log-expand').addEventListener('click', function () {
-      buildLogRows($('log-full'), 'all');
+      buildLogRows($('log-full'), logFilter);
       $('log-modal').classList.remove('hidden');
       syncPause();
     });

@@ -4,7 +4,7 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>SBC — サイバーセキュリティ・カードバトル</title>
-<link rel="stylesheet" href="css/style.css?v=20261223d">
+<link rel="stylesheet" href="css/style.css?v=20261223e">
 </head>
 <body>
 
@@ -23,6 +23,9 @@
   <button id="btn-rules" class="btn btn-ghost" type="button">ルール</button>
 </header>
 
+<!-- 重要な行動を知らせる短い通知（トースト） -->
+<div id="toast" class="toast hidden" aria-live="polite"></div>
+
 <!-- ===== 盤面：プレイヤー1 ｜ CENTRAL SERVER（共有施設） ｜ プレイヤー2 ===== -->
 <main class="board">
   <section id="player-0" class="player-panel p0"></section>
@@ -38,17 +41,10 @@
     </div>
     <div id="central-status" class="central-status"></div>
     <div id="central-rooms" class="central-rooms"></div>
-    <div class="log-header">
-      <h3>戦闘ログ</h3>
-      <div id="log-filters" class="log-filters">
-        <button class="log-tab active" data-cat="all" type="button">すべて</button>
-        <button class="log-tab" data-cat="battle" type="button">⚔戦闘</button>
-        <button class="log-tab" data-cat="central" type="button">🏢施設</button>
-        <button class="log-tab" data-cat="mail" type="button">✉メール</button>
-      </div>
-      <button id="btn-log-expand" class="log-expand" type="button" title="戦闘ログを大きく開く">拡大</button>
+    <div class="notice-bar">
+      <div id="recent-notice" class="recent-notice">フィールドを見て戦況を確認できます</div>
+      <button id="btn-log-expand" class="log-expand" type="button" title="行動履歴（詳細ログ）を開く">📜 ログ <span id="log-count">0</span></button>
     </div>
-    <div id="log" class="log"></div>
   </section>
 
   <section id="player-1" class="player-panel p1"></section>
@@ -125,7 +121,13 @@
 <div id="log-modal" class="overlay hidden">
   <div class="overlay-box log-modal-box">
     <div class="log-modal-head">
-      <h2>戦闘ログ（詳細タイムライン）</h2>
+      <h2>行動ログ（詳細タイムライン）</h2>
+      <div id="log-filters" class="log-filters">
+        <button class="log-tab active" data-cat="all" type="button">すべて</button>
+        <button class="log-tab" data-cat="battle" type="button">⚔戦闘</button>
+        <button class="log-tab" data-cat="central" type="button">🏢施設</button>
+        <button class="log-tab" data-cat="mail" type="button">✉メール</button>
+      </div>
       <button id="btn-log-close" class="btn" type="button">閉じる</button>
     </div>
     <div id="log-full" class="log-full"></div>
@@ -161,6 +163,13 @@
           <li><b>カード保管庫</b>：カードを引く／カード交換（各AP2）。特定カード検索は『カード検索』カード（AP2）を使用。</li>
           <li><b>情報分析室</b>：情報分析（次攻撃+2＆FW貫通）、過去ログ調査、攻撃痕跡解析（各AP2）。</li>
           <li><b>セキュリティ管理室</b>：不正アクセス検知／中央防御強化（各AP2）。ハニーポット設置は『ハニーポット』カード（AP3）を使用。</li>
+        </ul>
+      </li>
+      <li><b>フィールド設置と公開ルール（TCG方式）</b>：
+        <ul>
+          <li><b>防御カード（ファイアウォール／WAF／ハニーポット）</b>は効果が有効な間、サーバー近くの<b>設置カードエリア</b>に置かれます。自分の設置カードは<b>表向き</b>、相手の設置カードは<b>裏向き</b>で表示され、効果終了後に使用済みカード置き場へ移動します。</li>
+          <li><b>攻撃・回復・カウンター・特殊カード</b>は効果処理後に使用済みカード置き場へ移動します。</li>
+          <li><b>使用済みカード置き場</b>は両者に<b>表向きで公開</b>されます（手札は自分のみ表向き・相手は裏向き）。</li>
         </ul>
       </li>
       <li><b>受信メールはいつでも確認可能</b>：自分の受信トレイのメールはタイミングを問わずいつでも開けます（開く／削除する／『メール解析』で事前検査）。</li>
@@ -206,26 +215,27 @@
 </div>
 
 <!-- ロジック（画面に依存しない） -->
-<script src="js/config.js?v=20261223d"></script>
-<script src="js/cards.js?v=20261223d"></script>
-<script src="js/icons.js?v=20261223d"></script>
-<script src="js/player.js?v=20261223d"></script>
-<script src="js/hp.js?v=20261223d"></script>
-<script src="js/ap.js?v=20261223d"></script>
-<script src="js/deck.js?v=20261223d"></script>
-<script src="js/mail.js?v=20261223d"></script>
-<script src="js/central.js?v=20261223d"></script>
-<script src="js/effects.js?v=20261223d"></script>
-<script src="js/turn.js?v=20261223d"></script>
-<script src="js/victory.js?v=20261223d"></script>
-<script src="js/game.js?v=20261223d"></script>
+<script src="js/config.js?v=20261223e"></script>
+<script src="js/cards.js?v=20261223e"></script>
+<script src="js/icons.js?v=20261223e"></script>
+<script src="js/field.js?v=20261223e"></script>
+<script src="js/player.js?v=20261223e"></script>
+<script src="js/hp.js?v=20261223e"></script>
+<script src="js/ap.js?v=20261223e"></script>
+<script src="js/deck.js?v=20261223e"></script>
+<script src="js/mail.js?v=20261223e"></script>
+<script src="js/central.js?v=20261223e"></script>
+<script src="js/effects.js?v=20261223e"></script>
+<script src="js/turn.js?v=20261223e"></script>
+<script src="js/victory.js?v=20261223e"></script>
+<script src="js/game.js?v=20261223e"></script>
 <!-- 演出（イベントの説明文と再生） -->
-<script src="js/describe.js?v=20261223d"></script>
-<script src="js/playback.js?v=20261223d"></script>
+<script src="js/describe.js?v=20261223e"></script>
+<script src="js/playback.js?v=20261223e"></script>
 <!-- CPU の考え方 -->
-<script src="js/ai.js?v=20261223d"></script>
+<script src="js/ai.js?v=20261223e"></script>
 <!-- 画面表示 -->
-<script src="js/ui.js?v=20261223d"></script>
+<script src="js/ui.js?v=20261223e"></script>
 
 <div id="repo-name-badge" aria-hidden="true" style="position:fixed;left:6px;bottom:4px;z-index:2147483647;font:11px/1.2 system-ui,sans-serif;color:#888;opacity:.7;pointer-events:none;user-select:none;letter-spacing:.02em">SBC</div>
 </body>
