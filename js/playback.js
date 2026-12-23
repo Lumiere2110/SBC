@@ -38,6 +38,7 @@ SBC.Playback.prototype = {
     this.showing = null;  // いま表示中のイベントの index（null = 再生していない）
     this.reviewing = null;// 「戻る」で見ている過去のイベントの index（null = 見ていない）
     this.busy = false;    // 演出の再生中
+    this.paused = false;  // モーダル表示中などの一時停止
     this.timer = null;
   },
 
@@ -120,10 +121,16 @@ SBC.Playback.prototype = {
     this.scheduleAuto();
   },
 
+  setPaused: function (paused) {
+    this.paused = !!paused;
+    if (this.paused) this.cancelTimer();
+    else this.scheduleAuto();
+  },
+
   // 標準・高速のとき、演出が終わってから少し待って自動で次へ
   scheduleAuto: function () {
     var wait = SBC.SPEEDS[this.speed].wait;
-    if (wait === null || this.showing === null || this.busy || this.reviewing !== null) return;
+    if (this.paused || wait === null || this.showing === null || this.busy || this.reviewing !== null) return;
     var self = this, token = this.showing;
     this.cancelTimer();
     this.timer = this.timers.set(function () { self.timer = null; self.next(token); }, wait);

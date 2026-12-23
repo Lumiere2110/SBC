@@ -13,12 +13,12 @@ SBC.Victory = {
     return null;
   },
 
-  // 山札が空で、どちらの手札にも攻撃カードがない＝もう誰もダメージを与えられないときは引き分け
+  // 山札が空で、どちらの手札にも直接攻撃カードがない＝もう誰もダメージを与えられないときは引き分け
   // （ゲームが進まなくなるのを防ぐための最低限の判定）
   isStalemate: function (state) {
     return state.deck.length === 0 &&
       state.players.every(function (pl) {
-        return pl.hand.every(function (id) { return SBC.CARDS[id].type !== 'attack'; });
+        return pl.hand.every(function (id) { return SBC.CARDS[id].effect.kind !== 'attack'; });
       });
   }
 };

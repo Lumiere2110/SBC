@@ -5,14 +5,49 @@
 var SBC = globalThis.SBC = globalThis.SBC || {};
 
 SBC.HP = {
-  // 攻撃によるダメージ。待機中のファイアウォール（shield）で軽減し、shield は使い切る。
-  // 戻り値：実際に受けたダメージと、軽減した量
-  takeAttack: function (player, damage) {
-    var reduced = Math.min(player.shield, damage);
-    var actual = damage - reduced;
-    player.shield = 0;                   // 「次に受ける攻撃」1回で効果はなくなる
-    player.hp -= actual;
-    return { actual: actual, reduced: reduced };
+  // 攻撃によるダメージ。待機中のファイアウォール（shield）・WAF（waf）で軽減する。
+  // opts: { attackKind, bypassFirewall }
+  takeAttack: function (player, damage, opts) {
+    opts = opts || {};
+    var attackKind = opts.attackKind || 'normal';
+    var bypassFirewall = !!opts.bypassFirewall;
+
+    // SQLインジェクションは WAF があれば完全にブロック（0ダメージ）
+    if (attackKind === 'sql_injection' && player.waf > 0) {
+      player.waf = 0;
+      return { actual: 0, reduced: damage, fwReduced: 0, wafReduced: damage, wafBlocked: true, fwBypassed: false };
+    }
+
+    var remaining = damage;
+    var fwReduced = 0;
+    var wafReduced = 0;
+    var fwBypassed = false;
+
+    if (player.shield > 0) {
+      if (bypassFirewall) {
+        fwBypassed = true; // 通常FWをすり抜ける（FW自体は消費されない）
+      } else {
+        fwReduced = Math.min(player.shield, remaining);
+        remaining -= fwReduced;
+        player.shield = 0; // 1回の攻撃で使い切る
+      }
+    }
+
+    if (player.waf > 0 && remaining > 0) {
+      wafReduced = Math.min(player.waf, remaining);
+      remaining -= wafReduced;
+      player.waf = 0;
+    }
+
+    player.hp -= remaining;
+    return {
+      actual: remaining,
+      reduced: fwReduced + wafReduced,
+      fwReduced: fwReduced,
+      wafReduced: wafReduced,
+      wafBlocked: false,
+      fwBypassed: fwBypassed
+    };
   },
 
   // 軽減できない直接ダメージ（反撃プログラムの1ダメージなど）

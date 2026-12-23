@@ -55,6 +55,7 @@ button { font: inherit; }
 .btn-end:hover:not(:disabled) { background: rgba(74, 222, 128, .28); box-shadow: 0 0 12px rgba(74, 222, 128, .5); }
 .btn-warn { border-color: var(--special); background: rgba(250, 204, 21, .12); font-weight: bold; }
 .btn-access { width: 100%; border-color: var(--special); background: rgba(250, 204, 21, .1); }
+.btn-access.btn-dim { opacity: .6; border-style: dashed; }
 
 /* ---------- 上部バー ---------- */
 .topbar {
@@ -96,10 +97,98 @@ button { font: inherit; }
 .tag.turn { border-color: var(--pc); color: var(--pc); box-shadow: 0 0 8px var(--pc); }
 .tag.defend { border-color: var(--special); color: var(--special); }
 
-.devices { display: flex; gap: 16px; align-items: flex-end; justify-content: center; margin: 10px 0 6px; }
-.device { text-align: center; font-size: 11px; color: var(--muted); }
+.devices { display: flex; gap: 12px; align-items: flex-end; justify-content: center; margin: 8px 0 6px; flex-wrap: wrap; }
+.pc-group { display: flex; gap: 8px; align-items: flex-end; flex-wrap: wrap; justify-content: center; }
+.device { text-align: center; font-size: 11px; color: var(--muted); padding: 4px 6px; border-radius: 8px; transition: box-shadow .15s, background .15s, transform .15s; }
 .device svg { display: block; margin: 0 auto 2px; filter: drop-shadow(0 0 6px var(--pc)); }
 .device.hurt svg { filter: drop-shadow(0 0 8px var(--danger)); }
+.device.pc.hijacked { color: var(--danger); background: rgba(255, 77, 109, .1); border: 1px solid rgba(255, 77, 109, .5); }
+.device.pc.hijacked svg { filter: drop-shadow(0 0 8px var(--danger)); }
+.pc-badge { font-size: 10px; font-weight: bold; padding: 1px 5px; border-radius: 6px; margin-top: 2px; display: inline-block; }
+.pc-badge.ok { background: rgba(74, 222, 128, .15); color: var(--green); }
+.pc-badge.bad { background: rgba(255, 77, 109, .25); color: #ffb3c1; }
+.pc-add-slot {
+  display: flex; flex-direction: column; align-items: center; justify-content: center;
+  min-width: 62px; min-height: 68px; padding: 4px 6px; border-radius: 8px;
+  border: 1px dashed var(--line); color: var(--muted); font-size: 10px; text-align: center;
+}
+.status-badges { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 4px; }
+.shield { font-size: 11px; padding: 2px 7px; border-radius: 8px; border: 1px solid var(--defense); color: #93c5fd; background: rgba(59, 130, 246, .12); }
+.shield.waf { border-color: var(--cyan); color: #a5f3fc; background: rgba(34, 211, 238, .12); }
+.shield.warn { border-color: var(--danger); color: #ffb3c1; background: rgba(255, 77, 109, .14); }
+.shield.overload { border-color: var(--special); color: #fde68a; background: rgba(250, 204, 21, .12); }
+
+/* ---------- 受信トレイ・取得情報 ---------- */
+.inbox-box {
+  margin-top: 8px; padding: 6px 8px; border-radius: 8px;
+  border: 1px solid var(--line); background: rgba(0, 0, 0, .26);
+}
+.inbox-head { display: flex; justify-content: space-between; align-items: center; font-size: 12px; color: var(--muted); margin-bottom: 4px; }
+.inbox-list { display: flex; flex-direction: column; gap: 4px; max-height: 96px; overflow-y: auto; }
+.mail-item {
+  display: flex; align-items: center; justify-content: space-between; gap: 6px;
+  width: 100%; text-align: left; padding: 4px 7px; border-radius: 6px;
+  border: 1px solid rgba(80, 200, 255, .3); background: rgba(16, 36, 62, .7); color: var(--text);
+  font-size: 11px; cursor: pointer; transition: background .15s, border-color .15s;
+}
+.mail-item:hover:not(:disabled) { background: rgba(34, 211, 238, .2); border-color: var(--cyan); }
+.mail-item:disabled { cursor: default; opacity: .75; }
+.mail-item.safe { border-color: var(--green); background: rgba(74, 222, 128, .12); }
+.mail-item.danger { border-color: var(--danger); background: rgba(255, 77, 109, .14); }
+.mail-tag { font-size: 10px; padding: 1px 5px; border-radius: 6px; white-space: nowrap; flex-shrink: 0; }
+.mail-tag.unknown { background: rgba(250, 204, 21, .2); color: #fde68a; }
+.mail-tag.safe { background: rgba(74, 222, 128, .25); color: #bbf7d0; }
+.mail-tag.danger { background: rgba(255, 77, 109, .3); color: #fecdd3; }
+.mail-sub { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1; }
+.intel-box {
+  margin-top: 6px; padding: 5px 8px; border-radius: 6px;
+  border: 1px dashed rgba(34, 211, 238, .45); background: rgba(34, 211, 238, .06);
+  font-size: 11px; color: #bff4ff; line-height: 1.5;
+}
+
+/* ---------- ドラッグ＆ドロップ対象ハイライト ---------- */
+.card.dragging { opacity: .45; transform: scale(.95); }
+.card.draggable-hint { cursor: grab; }
+.card.draggable-hint:active { cursor: grabbing; }
+.drop-target {
+  outline: 2px dashed var(--special) !important;
+  outline-offset: 3px;
+  box-shadow: 0 0 18px rgba(250, 204, 21, .55) !important;
+  background: rgba(250, 204, 21, .12) !important;
+  position: relative;
+}
+.drop-target.drop-hover {
+  outline: 3px solid var(--green) !important;
+  box-shadow: 0 0 26px rgba(74, 222, 128, .85) !important;
+  background: rgba(74, 222, 128, .2) !important;
+  transform: scale(1.04);
+}
+.drop-hint {
+  position: absolute; bottom: -16px; left: 50%; transform: translateX(-50%);
+  font-size: 10px; font-weight: bold; color: #1a1400; background: var(--special);
+  padding: 1px 6px; border-radius: 6px; white-space: nowrap; z-index: 20; pointer-events: none;
+}
+
+/* ---------- 確認画面のターゲット選択＆メールモーダル ---------- */
+.confirm-right { flex: 1; min-width: 0; }
+.confirm-targets { margin-top: 12px; padding-top: 10px; border-top: 1px solid var(--line); }
+.confirm-targets-title { font-size: 12px; color: var(--cyan); margin-bottom: 6px; font-weight: bold; }
+.target-options { display: flex; flex-wrap: wrap; gap: 8px; }
+.target-opt {
+  padding: 6px 12px; border-radius: 8px; font-size: 13px; cursor: pointer;
+  border: 1px solid var(--line); background: rgba(255, 255, 255, .05); color: var(--text);
+}
+.target-opt:hover { border-color: var(--cyan); background: rgba(34, 211, 238, .15); }
+.target-opt.selected { border: 2px solid var(--special); background: rgba(250, 204, 21, .2); color: #fff8cc; font-weight: bold; }
+.mail-box { max-width: 620px; text-align: left; }
+.mail-box .cover-kind { text-align: center; margin-bottom: 8px; color: var(--special); }
+.mail-subject { font-size: 20px; font-weight: bold; color: var(--text); margin-bottom: 4px; }
+.mail-sender { font-size: 12px; color: var(--muted); margin-bottom: 12px; font-family: monospace; }
+.mail-preview { padding: 12px; border-radius: 8px; background: rgba(0, 0, 0, .35); border: 1px solid var(--line); font-size: 14px; line-height: 1.7; margin-bottom: 12px; }
+.mail-scan-box { padding: 10px 12px; border-radius: 8px; font-size: 13px; line-height: 1.6; margin-bottom: 12px; }
+.mail-scan-box.unscanned { border: 1px dashed var(--special); background: rgba(250, 204, 21, .08); color: #fde68a; }
+.mail-scan-box.safe { border: 1px solid var(--green); background: rgba(74, 222, 128, .14); color: #bbf7d0; font-weight: bold; }
+.mail-scan-box.danger { border: 1px solid var(--danger); background: rgba(255, 77, 109, .18); color: #fecdd3; font-weight: bold; }
 
 .stat { margin: 8px 0; }
 .stat-row { display: flex; justify-content: space-between; align-items: baseline; font-size: 13px; color: var(--muted); }
@@ -110,7 +199,6 @@ button { font: inherit; }
 .pips { display: flex; gap: 4px; margin-top: 3px; }
 .pip { flex: 1; height: 10px; border-radius: 3px; border: 1px solid var(--special); }
 .pip.on { background: var(--special); box-shadow: 0 0 6px var(--special); }
-.shield { font-size: 13px; color: var(--defense); margin-top: 4px; }
 
 .zone-title { font-size: 12px; color: var(--muted); margin: 10px 0 4px; }
 .backs { display: flex; flex-wrap: wrap; gap: 3px; }
@@ -247,6 +335,8 @@ button { font: inherit; }
 .control-buttons { display: flex; gap: 8px; }
 .btn-next { font-weight: bold; min-width: 110px; border-width: 2px; }
 .btn-next:not(:disabled) { background: rgba(34, 211, 238, .22); box-shadow: 0 0 12px rgba(34, 211, 238, .45); }
+.btn-next.waiting:not(:disabled) { animation: nextPulse 1.4s ease-in-out infinite; }
+@keyframes nextPulse { 50% { box-shadow: 0 0 20px rgba(34, 211, 238, .85); background: rgba(34, 211, 238, .34); } }
 .prompt.wait { border-color: var(--cyan); color: #bff4ff; }
 .prompt.review { border: 2px dashed var(--muted); background: rgba(127, 163, 184, .12); }
 .hand-title { font-size: 13px; color: var(--muted); margin-bottom: 4px; }
@@ -261,17 +351,29 @@ button { font: inherit; }
 }
 .stage.reviewing { border-style: dashed; border-color: var(--muted); opacity: .9; }
 .stage-card { flex: 0 0 200px; display: flex; align-items: center; justify-content: center; }
-.stage-text { flex: 1; display: flex; flex-direction: column; justify-content: center; }
+.stage-text { flex: 1; display: flex; flex-direction: column; justify-content: center; min-width: 0; }
+.stage-meta { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
 .stage-step { font-size: 12px; color: var(--muted); }
-.stage-title { font-size: 24px; font-weight: bold; color: var(--cyan); text-shadow: 0 0 10px rgba(34, 211, 238, .6); margin: 2px 0 6px; }
+.stage-pills { display: flex; flex-wrap: wrap; gap: 4px; }
+.stage-pill {
+  font-size: 11px; padding: 1px 7px; border-radius: 10px;
+  border: 1px solid var(--line); color: var(--muted);
+}
+.stage-pill.done { border-color: rgba(34, 211, 238, .45); color: var(--text); opacity: .7; }
+.stage-pill.current { border-color: var(--cyan); color: #fff; background: rgba(34, 211, 238, .25); font-weight: bold; }
+.stage-title { font-size: 24px; font-weight: bold; color: var(--cyan); text-shadow: 0 0 10px rgba(34, 211, 238, .6); margin: 4px 0 6px; }
 .stage-lines { margin: 0; padding-left: 20px; font-size: 17px; line-height: 1.75; }
+.stage-auto { height: 4px; margin-top: 10px; border-radius: 2px; background: rgba(255, 255, 255, .1); overflow: hidden; }
+.stage-auto-bar { height: 100%; width: 100%; background: var(--cyan); transform-origin: left; }
+@keyframes autoShrink { from { transform: scaleX(1); } to { transform: scaleX(0); } }
 .big-info { text-align: center; }
 .big-main { font-size: 40px; font-weight: 900; color: var(--text); text-shadow: 0 0 14px var(--cyan); white-space: nowrap; }
 .big-sub { font-size: 14px; color: var(--muted); }
 
 /* 大きいカード */
-.card.big { flex: 0 0 190px; min-height: 200px; font-size: 13px; }
+.card.big { flex: 0 0 206px; min-height: 204px; font-size: 13px; }
 .card.big .c-name { font-size: 20px; }
+.card .c-target { font-size: 11px; color: #bfefff; border-top: 1px dashed var(--line); padding-top: 4px; margin-top: 4px; }
 .card.pop { animation: pop .5s ease-out; }
 @keyframes pop { from { transform: scale(.6); opacity: 0; } to { transform: scale(1); opacity: 1; } }
 .card-back.big { width: 130px; height: 180px; border-radius: 10px; }
@@ -320,6 +422,7 @@ button { font: inherit; }
 }
 .float.dmg { color: var(--danger); text-shadow: 0 0 10px var(--danger); }
 .float.heal { color: var(--green); text-shadow: 0 0 10px var(--green); }
+.float.block { color: var(--defense); text-shadow: 0 0 10px var(--defense); font-size: 20px; white-space: nowrap; }
 @keyframes floatUp { from { opacity: 1; transform: translate(-50%, 0); } to { opacity: 0; transform: translate(-50%, -40px); } }
 .beam {
   position: fixed; height: 4px; z-index: 50; pointer-events: none;
@@ -327,6 +430,8 @@ button { font: inherit; }
   box-shadow: 0 0 14px var(--danger);
 }
 .beam.rtl { background: linear-gradient(270deg, transparent, var(--danger), #fff); }
+.beam.counter { background: linear-gradient(90deg, transparent, var(--counter), #fff); box-shadow: 0 0 14px var(--counter); }
+.beam.counter.rtl { background: linear-gradient(270deg, transparent, var(--counter), #fff); }
 .beam.go.ltr { animation: beamL .8s ease-in forwards; transform-origin: left; }
 .beam.go.rtl { animation: beamL .8s ease-in forwards; transform-origin: right; }
 @keyframes beamL { 0% { transform: scaleX(0); opacity: 1; } 70% { transform: scaleX(1); opacity: 1; } 100% { transform: scaleX(1); opacity: 0; } }

@@ -1,38 +1,29 @@
 // =============================================================
 // ai.js — CPU の考え方（ゲームロジック。画面には触らない）
 //
-// CPU が見てよいのは「公開情報」と「自分の手札」だけ。相手の手札は見ない（ズルをしない）。
-// 次の1手を決めて返すだけで、実際の操作は ui.js が game.js を呼んで行う。
-//
-//   SBC.AI.decide(game, me) → 次の行動
-//     { type: 'play', handIndex }  … カードを使う（自分のターン・防御どちらでも）
-//     { type: 'access' }           … 中央サーバーにアクセス
-//     { type: 'end' }              … ターン終了
-//     { type: 'pass' }             … 防御しない
+// CPU が見てよいのは「公開情報」と「自分の手札・受信トレイ」だけ。
+// 相手の手札や未解析メールの中身はズルして見ない。
 // =============================================================
 var SBC = globalThis.SBC = globalThis.SBC || {};
 
 SBC.AI = (function () {
-  // 手札から、条件に合い・今使えるカードの位置を探す（見つからなければ -1）
-  function findCard(game, me, test) {
+  function findCard(game, me, test, target) {
     var hand = game.state.players[me].hand;
     var best = -1;
     for (var i = 0; i < hand.length; i++) {
-      if (game.checkCard(me, i) !== null) continue;
+      if (game.checkCard(me, i, target) !== null) continue;
       var def = SBC.CARDS[hand[i]];
       if (!test(def)) continue;
-      // 同じ条件なら、効果の大きい（APの高い）カードを優先
       if (best === -1 || def.ap > SBC.CARDS[hand[best]].ap) best = i;
     }
     return best;
   }
 
-  // 条件に合い・今使えるカードのうち、いちばんAPの安いもの
-  function findCheapest(game, me, test) {
+  function findCheapest(game, me, test, target) {
     var hand = game.state.players[me].hand;
     var best = -1;
     for (var i = 0; i < hand.length; i++) {
-      if (game.checkCard(me, i) !== null || !test(SBC.CARDS[hand[i]])) continue;
+      if (game.checkCard(me, i, target) !== null || !test(SBC.CARDS[hand[i]])) continue;
       if (best === -1 || SBC.CARDS[hand[i]].ap < SBC.CARDS[hand[best]].ap) best = i;
     }
     return best;
@@ -44,11 +35,31 @@ SBC.AI = (function () {
 
   // ---------- 相手の攻撃を受けたとき ----------
   function decideResponse(game, me) {
-    // 1. 反撃プログラムがあれば、攻撃を防いで反撃する
+    var p = game.state.pending;
+    if (p && p.targetType === 'pc') {
+      // PCへの攻撃：EDR → 反撃プログラム → パス
+      var edr = findCard(game, me, function (d) { return d.effect.kind === 'edr'; });
+      if (edr >= 0) return { type: 'play', handIndex: edr };
+      var cntPc = findCard(game, me, function (d) { return d.effect.kind === 'counter'; });
+      if (cntPc >= 0) return { type: 'play', handIndex: cntPc };
+      return { type: 'pass' };
+    }
+
+    // SQLインジェクションには WAF を最優先
+    if (p && p.attackKind === 'sql_injection') {
+      var wafSql = findCard(game, me, function (d) { return d.effect.kind === 'waf'; });
+      if (wafSql >= 0) return { type: 'play', handIndex: wafSql };
+    }
+    // 1. 反撃プログラム
     var i = findCard(game, me, function (d) { return d.effect.kind === 'counter'; });
     if (i >= 0) return { type: 'play', handIndex: i };
-    // 2. ファイアウォールがあれば、ダメージを減らす
-    i = findCard(game, me, function (d) { return d.effect.kind === 'shield'; });
+    // 2. ファイアウォール（貫通されない攻撃のとき）
+    if (!p || !p.bypassFirewall) {
+      i = findCard(game, me, function (d) { return d.effect.kind === 'shield'; });
+      if (i >= 0) return { type: 'play', handIndex: i };
+    }
+    // 3. WAF
+    i = findCard(game, me, function (d) { return d.effect.kind === 'waf'; });
     if (i >= 0) return { type: 'play', handIndex: i };
     return { type: 'pass' };
   }
@@ -59,34 +70,87 @@ SBC.AI = (function () {
     var self = s.players[me];
     var enemy = s.players[(me + 1) % s.players.length];
 
-    // 相手のターン中の防御用に、APを2残しておくか（反撃・ファイアウォールを持っているとき）
-    var reserve = (has(game, me, 'counter') || has(game, me, 'shield')) ? 2 : 0;
+    // 0. 受信トレイの処理（解析済みは即処理、未解析はメール解析があれば解析）
+    for (var m = 0; m < self.inbox.length; m++) {
+      var mail = self.inbox[m];
+      if (mail.inspected) {
+        return mail.safe ? { type: 'openMail', mailUid: mail.uid } : { type: 'deleteMail', mailUid: mail.uid };
+      }
+    }
+    if (self.inbox.length > 0) {
+      var scan = findCard(game, me, function (d) { return d.effect.kind === 'mail_scan'; });
+      if (scan >= 0) return { type: 'play', handIndex: scan, target: { mailUid: self.inbox[0].uid } };
+      // 解析カードがない場合：未解析の中身は見ず、受信数と手札状況だけで判断する
+      var oldest = self.inbox[0];
+      if (self.inbox.length >= 2 || self.hand.length >= 5) {
+        return { type: 'deleteMail', mailUid: oldest.uid };
+      }
+      return { type: 'openMail', mailUid: oldest.uid };
+    }
+
+    var reserve = (has(game, me, 'counter') || has(game, me, 'shield') || has(game, me, 'waf') || has(game, me, 'edr')) ? 2 : 0;
     var spare = function (cost) { return self.ap - cost >= reserve; };
 
-    // 1. 倒せるなら、APを残さずに攻撃する（相手のファイアウォールも考える）
+    // 1. 倒せるならAPを残さずにサーバー攻撃する
     var finisher = findCard(game, me, function (d) {
-      return d.effect.kind === 'attack' && d.effect.damage - enemy.shield >= enemy.hp;
-    });
+      if (d.effect.kind !== 'attack') return false;
+      var dmg = d.effect.damage + (SBC.Player.hasHijackedPc(enemy) ? (d.effect.ransomBonus || 1) : 0) + (enemy.authLeaked ? 2 : 0);
+      var effShield = (d.effect.bypassFirewall || enemy.authLeaked) ? 0 : enemy.shield;
+      return dmg - effShield - enemy.waf >= enemy.hp;
+    }, { targetType: 'server' });
     if (finisher >= 0) return { type: 'play', handIndex: finisher };
 
-    // 2. HPが減っていたらバックアップで回復
-    if (self.hp <= SBC.Config.MAX_HP - 3) {
-      var heal = findCard(game, me, function (d) { return d.effect.kind === 'heal' && spare(d.ap); });
-      if (heal >= 0 && self.hp <= SBC.Config.MAX_HP / 2) return { type: 'play', handIndex: heal };
+    // 2. 乗っ取られたPCがあれば EDR または PC入替で修復・廃棄する
+    var hijacked = SBC.Player.hijackedPcIndices(self);
+    if (hijacked.length > 0) {
+      var edrFix = findCard(game, me, function (d) { return d.effect.kind === 'edr' && spare(d.ap); }, { pcIndex: hijacked[0] });
+      if (edrFix >= 0) return { type: 'play', handIndex: edrFix, target: { pcIndex: hijacked[0] } };
+      var replacePc = findCard(game, me, function (d) { return d.effect.kind === 'summon_pc' && spare(d.ap); }, { mode: 'replace', pcIndex: hijacked[0] });
+      if (replacePc >= 0) return { type: 'play', handIndex: replacePc, target: { mode: 'replace', pcIndex: hijacked[0] } };
     }
 
-    // 3. 攻撃（防御用のAPを残せる範囲で）
-    //    相手のAP（公開情報）が2以上 ＝ 防御されるかもしれない → 安い攻撃で様子を見る
-    //    相手のAPが2未満 ＝ 防御できない → 強い攻撃
+    // 3. PCが上限未満なら PC召喚で最大APを増やす
+    if (self.pcs.length < SBC.Config.MAX_PCS) {
+      var addPc = findCard(game, me, function (d) { return d.effect.kind === 'summon_pc' && spare(d.ap); }, { mode: 'add' });
+      if (addPc >= 0) return { type: 'play', handIndex: addPc, target: { mode: 'add' } };
+    }
+
+    // 4. HPが半分以下または異常状態ならバックアップで回復
+    if (self.hp <= SBC.Config.MAX_HP / 2 || self.authLeaked) {
+      var heal = findCard(game, me, function (d) { return d.effect.kind === 'heal' && spare(d.ap); });
+      if (heal >= 0) return { type: 'play', handIndex: heal };
+    }
+
+    // 5. 相手がFW待機中ならSQLインジェクションやメール攻撃を優先
+    if (enemy.shield > 0) {
+      var sqli = findCard(game, me, function (d) { return d.effect.attackKind === 'sql_injection' && spare(d.ap); }, { targetType: 'server' });
+      if (sqli >= 0) return { type: 'play', handIndex: sqli, target: { targetType: 'server' } };
+    }
+
+    // 6. 相手の正常なPCが2台以上ある、または未乗っ取りなら PC攻撃 or フィッシングで崩す
+    var enemyNormalPc = -1;
+    for (var k = 0; k < enemy.pcs.length; k++) {
+      if (enemy.pcs[k].status === 'normal') { enemyNormalPc = k; break; }
+    }
+    if (enemyNormalPc >= 0 && enemy.pcs.length >= 2 && !SBC.Player.hasHijackedPc(enemy)) {
+      var pcAtk = findCard(game, me, function (d) { return d.effect.kind === 'attack' && d.effect.pcAttack && spare(d.ap); }, { targetType: 'pc', pcIndex: enemyNormalPc });
+      if (pcAtk >= 0) return { type: 'play', handIndex: pcAtk, target: { targetType: 'pc', pcIndex: enemyNormalPc } };
+    }
+
+    // 7. 通常のサーバー攻撃
     var canBeBlocked = enemy.ap >= 2;
-    var atk = findCard(game, me, function (d) { return d.effect.kind === 'attack' && spare(d.ap); });
+    var atk = findCard(game, me, function (d) { return d.effect.kind === 'attack' && spare(d.ap); }, { targetType: 'server' });
     if (atk >= 0 && canBeBlocked) {
-      var cheap = findCheapest(game, me, function (d) { return d.effect.kind === 'attack' && spare(d.ap); });
+      var cheap = findCheapest(game, me, function (d) { return d.effect.kind === 'attack' && spare(d.ap); }, { targetType: 'server' });
       if (cheap >= 0) atk = cheap;
     }
-    if (atk >= 0) return { type: 'play', handIndex: atk };
+    if (atk >= 0) return { type: 'play', handIndex: atk, target: { targetType: 'server' } };
 
-    // 4. 攻撃カードがない・手札が少ないときはカードを補充する（カード取得カード → 中央サーバーの順）
+    // 8. フィッシング／ソーシャルエンジニアリングで偽メールを送る
+    var mailAtk = findCard(game, me, function (d) { return d.effect.kind === 'send_mail' && spare(d.ap); });
+    if (mailAtk >= 0) return { type: 'play', handIndex: mailAtk };
+
+    // 9. 攻撃カードがない・手札が少ないときはカードを補充
     var noAttack = !has(game, me, 'attack');
     if ((noAttack || self.hand.length <= 3) && s.deck.length > 0) {
       var draw = findCard(game, me, function (d) { return d.effect.kind === 'draw' && spare(d.ap); });
@@ -94,26 +158,36 @@ SBC.AI = (function () {
       if (game.checkAccess(me) === null && spare(SBC.Config.ACCESS_COST)) return { type: 'access' };
     }
 
-    // 5. 少しでもHPが減っていて、APに余裕があれば回復
+    // 10. 少しでもHPが減っていて余裕があれば回復
     if (self.hp <= SBC.Config.MAX_HP - 3) {
       var heal2 = findCard(game, me, function (d) { return d.effect.kind === 'heal' && spare(d.ap); });
       if (heal2 >= 0) return { type: 'play', handIndex: heal2 };
     }
 
+    // 11. 膠着防止：ターン開始時の最大APのまま何もできず、防御用AP確保のせいで攻撃を打てていない場合は攻撃する
+    if (reserve > 0 && (self.ap >= SBC.AP.maxFor(self) || s.deck.length === 0)) {
+      var fallbackAtk = findCard(game, me, function (d) { return d.effect.kind === 'attack'; }, { targetType: 'server' });
+      if (fallbackAtk >= 0 && (self.ap >= SBC.AP.maxFor(self) || self.ap > 2)) {
+        return { type: 'play', handIndex: fallbackAtk };
+      }
+      var fallbackDraw = findCard(game, me, function (d) { return d.effect.kind === 'draw'; });
+      if (fallbackDraw >= 0 && self.ap >= SBC.AP.maxFor(self)) return { type: 'play', handIndex: fallbackDraw };
+    }
+
     return { type: 'end' };
   }
 
-  // いまの状況で、me（CPU）の次の行動を決める
   function decide(game, me) {
     var s = game.state;
     if (s.phase === 'response') return decideResponse(game, me);
     return decideMain(game, me);
   }
 
-  // 決めた行動を実行する（結果は game の操作と同じ { ok, reason }）
   function perform(game, action) {
     switch (action.type) {
-      case 'play': return game.playCard(action.handIndex);
+      case 'play': return game.playCard(action.handIndex, action.target);
+      case 'openMail': return game.openMail(action.mailUid);
+      case 'deleteMail': return game.deleteMail(action.mailUid);
       case 'access': return game.accessServer();
       case 'pass': return game.pass();
       default: return game.endTurn();

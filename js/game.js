@@ -1,20 +1,7 @@
 // =============================================================
 // game.js — ゲームの進行役
-// player / hp / ap / deck / effects / turn / victory をつなぎ、
+// player / hp / ap / deck / mail / effects / turn / victory をつなぎ、
 // 画面（ui.js）から呼ばれる操作をまとめて提供する。画面には触らない。
-//
-// ■ ゲーム状態と演出の分離
-//   操作（playCard など）を呼ぶと、数値の計算はその場で一度だけ行われ、
-//   起きたことが「イベント」として state.events に順番に積まれる。
-//   各イベントには、その時点の状態の写し（snap）が付いている。
-//   画面はイベントを1つずつ再生し、snap を表示するので、
-//   演出をゆっくり見せても、計算が二重に行われたり、表示と状態が食い違ったりしない。
-//
-// state.phase（いまの状況）
-//   'main'     … 手番プレイヤーが行動中
-//   'response' … 攻撃を受けたプレイヤーが防御・カウンターを選ぶ時間
-//   'over'     … 決着した
-// 各操作は { ok: true } または { ok: false, reason: '理由' } を返す。
 // =============================================================
 var SBC = globalThis.SBC = globalThis.SBC || {};
 
@@ -27,13 +14,14 @@ SBC.Game.prototype = {
   // ---------- ゲーム開始・再戦 ----------
   reset: function () {
     var rng = this.options.rng;
+    SBC.Mail.resetCounter();
     this.state = {
       players: [],
       deck: SBC.Deck.create(rng),
       current: 0,        // 手番プレイヤーの index
       turnNumber: 1,
       phase: 'main',
-      pending: null,     // 処理待ちの攻撃 { attacker, defender, damage, blocked, counterDamage }
+      pending: null,     // 処理待ちの攻撃
       winner: null,      // 勝者の index / 'draw' / null
       events: [],        // 起きたことの記録（画面はこれを順番に再生する）
       actionCount: 0     // 何回目の操作か（イベントを操作ごとにまとめるため）
@@ -41,7 +29,6 @@ SBC.Game.prototype = {
     for (var i = 0; i < SBC.Config.PLAYER_COUNT; i++) {
       this.state.players.push(SBC.Player.create(i));
     }
-    // 初期手札を配る
     var self = this;
     this.state.players.forEach(function (pl) {
       for (var n = 0; n < SBC.Config.INITIAL_HAND; n++) {
@@ -53,7 +40,6 @@ SBC.Game.prototype = {
   },
 
   // ---------- イベント ----------
-  // 起きたことを1件記録する。その時点の状態の写し（snap）を付ける
   emit: function (event) {
     var s = this.state;
     event.id = s.events.length;
@@ -63,17 +49,39 @@ SBC.Game.prototype = {
     return event;
   },
 
-  // 画面表示に使う状態の写し（あとで状態が変わっても、この写しは変わらない）
+  // 画面表示に使う状態の写し
   snapshot: function () {
     var s = this.state;
     return {
       players: s.players.map(function (p) {
-        return { hp: p.hp, ap: p.ap, shield: p.shield, hand: p.hand.slice(), discard: p.discard.slice() };
+        return {
+          hp: p.hp,
+          ap: p.ap,
+          maxAp: SBC.AP.maxFor(p),
+          shield: p.shield,
+          waf: p.waf,
+          overload: p.overload,
+          authLeaked: p.authLeaked,
+          pcs: p.pcs.map(function (pc) { return { id: pc.id, name: pc.name, status: pc.status }; }),
+          inbox: p.inbox.map(SBC.Mail.clone),
+          intel: p.intel.slice(),
+          hand: p.hand.slice(),
+          discard: p.discard.slice()
+        };
       }),
       deck: s.deck.length,
       current: s.current,
       turnNumber: s.turnNumber,
-      phase: s.phase
+      phase: s.phase,
+      pending: s.pending ? {
+        attacker: s.pending.attacker,
+        defender: s.pending.defender,
+        targetType: s.pending.targetType,
+        pcIndex: s.pending.pcIndex,
+        pcName: s.pending.pcName,
+        attackKind: s.pending.attackKind,
+        damage: s.pending.damage
+      } : null
     };
   },
 
@@ -84,8 +92,7 @@ SBC.Game.prototype = {
   },
 
   // ---------- 使えるかどうかの判定 ----------
-  // playerIndex のプレイヤーが、手札の handIndex 番目を今使えるか。使えなければ理由を返す
-  checkCard: function (playerIndex, handIndex) {
+  checkCard: function (playerIndex, handIndex, target) {
     var s = this.state;
     var player = s.players[playerIndex];
     var id = player.hand[handIndex];
@@ -97,20 +104,18 @@ SBC.Game.prototype = {
     if (s.phase === 'main' && def.timing === 'response') return '相手の攻撃を受けたときだけ使えます';
     if (s.phase === 'response' && def.timing === 'main') return '自分のターンにだけ使えます（攻撃を受けている今は使えません）';
     if (!SBC.AP.canAfford(player, def.ap)) {
-      // 防御・カウンターは、前の自分のターンに使わずに残したAPを消費する
       if (s.phase === 'response') return 'APが足りないので防御できません（必要AP ' + def.ap + '・前のターンの残りAP ' + player.ap + '）';
       return 'APが足りません（必要AP ' + def.ap + '・残りAP ' + player.ap + '）';
     }
 
     var handler = SBC.Effects[def.effect.kind];
-    if (handler.canUse) {
-      var why = handler.canUse(this, player, def.effect);
+    if (handler && handler.canUse) {
+      var why = handler.canUse(this, player, def.effect, target);
       if (why) return why;
     }
-    return null; // 使える
+    return null;
   },
 
-  // 中央サーバーにアクセスできるか
   checkAccess: function (playerIndex) {
     var s = this.state;
     if (s.phase !== 'main' || playerIndex !== s.current) return '自分のターンにだけアクセスできます';
@@ -121,12 +126,20 @@ SBC.Game.prototype = {
     return null;
   },
 
+  checkMailAction: function (playerIndex, mailUid) {
+    var s = this.state;
+    if (s.phase !== 'main' || playerIndex !== s.current) return '自分のターンにだけメールを操作できます';
+    var p = s.players[playerIndex];
+    var mail = p.inbox.filter(function (m) { return m.uid === mailUid; })[0];
+    if (!mail) return '指定されたメールが受信トレイにありません';
+    return null;
+  },
+
   // ---------- 操作：カードを使う ----------
-  // 自分のターンなら通常の使用、攻撃を受けている最中なら防御・カウンターとして使う
-  playCard: function (handIndex) {
+  playCard: function (handIndex, target) {
     var s = this.state;
     var idx = this.actingPlayerIndex();
-    var why = this.checkCard(idx, handIndex);
+    var why = this.checkCard(idx, handIndex, target);
     if (why) return { ok: false, reason: why };
 
     s.actionCount++;
@@ -135,19 +148,26 @@ SBC.Game.prototype = {
     var def = SBC.CARDS[id];
     var isResponse = s.phase === 'response';
 
-    // AP消費 → 手札から取り除く → 使用済みカード置き場へ
     var apBefore = player.ap;
     SBC.AP.spend(player, def.ap);
     player.hand.splice(handIndex, 1);
     player.discard.push(id);
-    this.emit({ type: 'cardUsed', player: idx, cardId: id, apBefore: apBefore, apAfter: player.ap, response: isResponse });
+    this.emit({
+      type: 'cardUsed',
+      player: idx,
+      cardId: id,
+      apBefore: apBefore,
+      apAfter: player.ap,
+      response: isResponse,
+      target: target || null
+    });
 
     var handler = SBC.Effects[def.effect.kind];
     if (isResponse) {
-      handler.respond(this, player, def.effect);
+      handler.respond(this, player, def.effect, target);
       this.resolveAttack();
     } else {
-      handler.apply(this, player, def.effect);
+      handler.apply(this, player, def.effect, target);
       this.updateWinner();
     }
     return { ok: true };
@@ -177,6 +197,138 @@ SBC.Game.prototype = {
     return { ok: true };
   },
 
+  // ---------- 操作：メールを受け入れる（開く） ----------
+  openMail: function (mailUid) {
+    var s = this.state;
+    var idx = s.current;
+    var why = this.checkMailAction(idx, mailUid);
+    if (why) return { ok: false, reason: why };
+
+    s.actionCount++;
+    var player = s.players[idx];
+    var enemy = s.players[(idx + 1) % s.players.length];
+    var pos = -1;
+    for (var i = 0; i < player.inbox.length; i++) {
+      if (player.inbox[i].uid === mailUid) { pos = i; break; }
+    }
+    var mail = player.inbox.splice(pos, 1)[0];
+
+    this.emit({
+      type: 'mailOpened',
+      player: idx,
+      mailUid: mail.uid,
+      subject: mail.subject,
+      kind: mail.kind,
+      safe: mail.safe,
+      source: mail.source,
+      fromPlayer: mail.fromPlayer
+    });
+
+    if (mail.kind === 'legit_card') {
+      if (s.deck.length > 0) this.drawFromServer(player);
+    } else if (mail.kind === 'legit_intel') {
+      var peekHand = enemy.hand.slice(0, 2);
+      var topDeck = s.deck.length > 0 ? s.deck[s.deck.length - 1] : null;
+      var parts = [];
+      if (peekHand.length) {
+        parts.push('相手の手札：' + peekHand.map(function (id) { return '『' + SBC.CARDS[id].name + '』'; }).join('・'));
+      } else {
+        parts.push('相手の手札は0枚');
+      }
+      if (topDeck) parts.push('山札の次：『' + SBC.CARDS[topDeck].name + '』');
+      var infoText = parts.join(' ／ ');
+      player.intel.unshift(infoText);
+      if (player.intel.length > 5) player.intel.pop();
+      this.emit({
+        type: 'intelGained',
+        player: idx,
+        targetPlayer: enemy.index,
+        cause: 'mail',
+        peekHand: peekHand,
+        topDeck: topDeck,
+        summary: infoText
+      });
+    } else if (mail.kind === 'legit_ap') {
+      var beforeGain = player.ap;
+      var gained = SBC.AP.gain(player, 2);
+      this.emit({ type: 'apChange', player: idx, before: beforeGain, after: player.ap, delta: gained, cause: 'legit_ap' });
+    } else if (mail.kind === 'scam_ap') {
+      var beforeLose = player.ap;
+      var lost = SBC.AP.lose(player, 2);
+      this.emit({ type: 'apChange', player: idx, before: beforeLose, after: player.ap, delta: -lost, cause: 'scam_ap' });
+    } else if (mail.kind === 'scam_malware' || mail.kind === 'phishing') {
+      var normalIdx = -1;
+      for (var k = 0; k < player.pcs.length; k++) {
+        if (player.pcs[k].status === 'normal') { normalIdx = k; break; }
+      }
+      if (mail.kind === 'phishing') player.authLeaked = true;
+      if (normalIdx >= 0) {
+        player.pcs[normalIdx].status = 'hijacked';
+        this.emit({
+          type: 'pcHijacked',
+          attacker: mail.fromPlayer,
+          defender: idx,
+          pcIndex: normalIdx,
+          pcName: player.pcs[normalIdx].name,
+          attackKind: mail.kind,
+          apLost: 0,
+          authLeaked: mail.kind === 'phishing',
+          maxApAfter: SBC.AP.maxFor(player)
+        });
+      } else {
+        var hpBefore = player.hp;
+        SBC.HP.takeDirect(player, 1);
+        this.emit({ type: 'hpChange', player: idx, before: hpBefore, after: player.hp, cause: mail.kind, amount: 1 });
+      }
+    } else if (mail.kind === 'social_eng') {
+      var seBefore = player.ap;
+      var seLost = SBC.AP.lose(player, 2);
+      this.emit({ type: 'apChange', player: idx, before: seBefore, after: player.ap, delta: -seLost, cause: 'social_eng' });
+      if (player.hand.length > 0) {
+        var leakedId = player.hand[0];
+        var leakText = '漏洩した相手の手札：『' + SBC.CARDS[leakedId].name + '』';
+        enemy.intel.unshift(leakText);
+        if (enemy.intel.length > 5) enemy.intel.pop();
+        this.emit({
+          type: 'intelGained',
+          player: enemy.index,
+          targetPlayer: idx,
+          cause: 'social_eng',
+          peekHand: [leakedId],
+          topDeck: null,
+          summary: leakText
+        });
+      }
+    }
+
+    this.updateWinner();
+    return { ok: true };
+  },
+
+  // ---------- 操作：メールを削除する（破棄） ----------
+  deleteMail: function (mailUid) {
+    var s = this.state;
+    var idx = s.current;
+    var why = this.checkMailAction(idx, mailUid);
+    if (why) return { ok: false, reason: why };
+
+    s.actionCount++;
+    var player = s.players[idx];
+    var pos = -1;
+    for (var i = 0; i < player.inbox.length; i++) {
+      if (player.inbox[i].uid === mailUid) { pos = i; break; }
+    }
+    var mail = player.inbox.splice(pos, 1)[0];
+    this.emit({
+      type: 'mailDeleted',
+      player: idx,
+      mailUid: mail.uid,
+      subject: mail.subject,
+      wasSafe: mail.safe
+    });
+    return { ok: true };
+  },
+
   // ---------- 操作：ターン終了 ----------
   endTurn: function () {
     var s = this.state;
@@ -192,7 +344,6 @@ SBC.Game.prototype = {
   },
 
   // ---------- 内部処理 ----------
-  // 中央サーバーから1枚引いて手札へ。カード名は取得した本人にだけ見せる（画面側で判定）
   drawFromServer: function (player) {
     var id = SBC.Deck.draw(this.state.deck);
     if (!id) return null;
@@ -202,15 +353,77 @@ SBC.Game.prototype = {
   },
 
   // 攻撃開始：防御側に防御・カウンターの機会を渡す
-  startAttack: function (attackerIndex, damage) {
+  startAttack: function (attackerIndex, effectOrDamage, targetInfo) {
     var s = this.state;
-    var defender = (attackerIndex + 1) % s.players.length;
-    s.pending = { attacker: attackerIndex, defender: defender, damage: damage, blocked: false, counterDamage: 0 };
+    var defenderIdx = (attackerIndex + 1) % s.players.length;
+    var defender = s.players[defenderIdx];
+    var eff = typeof effectOrDamage === 'number' ? { damage: effectOrDamage } : effectOrDamage;
+    var targetType = (targetInfo && targetInfo.targetType) || 'server';
+    var pcIndex = (targetInfo && typeof targetInfo.pcIndex === 'number') ? targetInfo.pcIndex : 0;
+    var pc = defender.pcs[pcIndex];
+
+    var baseDamage = eff.damage || 0;
+    var bonus = 0;
+    var bonusReasons = [];
+    var bypassFirewall = !!eff.bypassFirewall;
+    var usedAuthLeak = false;
+
+    if (targetType === 'server') {
+      var hasHijacked = SBC.Player.hasHijackedPc(defender);
+      if (eff.ransomBonus && hasHijacked) {
+        bonus += eff.ransomBonus;
+        bypassFirewall = true;
+        bonusReasons.push('乗っ取りPCからの横展開 +' + eff.ransomBonus + '＆FW貫通');
+      } else if (hasHijacked) {
+        bonus += 1;
+        bonusReasons.push('乗っ取りPCの踏み台 +1');
+      }
+      if (defender.authLeaked) {
+        bonus += 2;
+        bypassFirewall = true;
+        usedAuthLeak = true;
+        bonusReasons.push('認証流出 +2＆FW貫通');
+      }
+    }
+
+    var totalDamage = targetType === 'server' ? baseDamage + bonus : 0;
+    s.pending = {
+      attacker: attackerIndex,
+      defender: defenderIdx,
+      targetType: targetType,
+      pcIndex: pcIndex,
+      pcName: pc ? pc.name : 'PC-1',
+      attackKind: eff.attackKind || 'normal',
+      baseDamage: baseDamage,
+      bonus: bonus,
+      bonusReasons: bonusReasons,
+      damage: totalDamage,
+      bypassFirewall: bypassFirewall,
+      usedAuthLeak: usedAuthLeak,
+      overload: eff.overload || 0,
+      leakDeck: !!eff.leakDeck,
+      apPenalty: eff.apPenalty || (eff.damage >= 4 ? 1 : 0),
+      blocked: false,
+      blockedBy: null,
+      counterDamage: 0
+    };
     s.phase = 'response';
-    this.emit({ type: 'attackDeclared', attacker: attackerIndex, defender: defender, damage: damage });
+    this.emit({
+      type: 'attackDeclared',
+      attacker: attackerIndex,
+      defender: defenderIdx,
+      targetType: targetType,
+      pcIndex: pcIndex,
+      pcName: s.pending.pcName,
+      attackKind: s.pending.attackKind,
+      damage: totalDamage,
+      baseDamage: baseDamage,
+      bonusReasons: bonusReasons,
+      bypassFirewall: bypassFirewall
+    });
   },
 
-  // 攻撃の結果を確定する（防御・カウンター・パスのあと）。ダメージ計算はここで一度だけ行う
+  // 攻撃の結果を確定する
   resolveAttack: function () {
     var s = this.state;
     var p = s.pending;
@@ -219,16 +432,141 @@ SBC.Game.prototype = {
     s.pending = null;
     s.phase = 'main';
 
-    if (p.blocked) {
-      this.emit({ type: 'damageCalc', attacker: p.attacker, defender: p.defender, base: p.damage, reduced: 0, actual: 0, blocked: true });
+    if (p.targetType === 'pc') {
+      if (p.blocked) {
+        this.emit({
+          type: 'damageCalc',
+          attacker: p.attacker,
+          defender: p.defender,
+          targetType: 'pc',
+          pcName: p.pcName,
+          base: 0,
+          reduced: 0,
+          actual: 0,
+          blocked: true,
+          blockedBy: p.blockedBy
+        });
+      } else {
+        var pc = defender.pcs[p.pcIndex];
+        if (pc && pc.status === 'normal') {
+          pc.status = 'hijacked';
+          var apLost = p.apPenalty > 0 ? SBC.AP.lose(defender, p.apPenalty) : 0;
+          this.emit({
+            type: 'pcHijacked',
+            attacker: p.attacker,
+            defender: p.defender,
+            pcIndex: p.pcIndex,
+            pcName: pc.name,
+            attackKind: p.attackKind,
+            apLost: apLost,
+            maxApAfter: SBC.AP.maxFor(defender)
+          });
+        } else {
+          // すでに乗っ取られているPCへ追撃 → サーバーへ2ダメージ波及
+          var ovBefore = defender.hp;
+          SBC.HP.takeDirect(defender, 2);
+          var ovCalc = this.emit({
+            type: 'damageCalc',
+            attacker: p.attacker,
+            defender: p.defender,
+            targetType: 'pc_overflow',
+            pcName: p.pcName,
+            base: 2,
+            reduced: 0,
+            actual: 2,
+            blocked: false
+          });
+          ovCalc.snap.players[p.defender].hp = ovBefore;
+          this.emit({ type: 'hpChange', player: p.defender, before: ovBefore, after: defender.hp, cause: 'pc_overflow', amount: 2 });
+        }
+      }
     } else {
-      var hpBefore = defender.hp;
-      var shieldBefore = defender.shield;
-      var r = SBC.HP.takeAttack(defender, p.damage);
-      this.emit({ type: 'damageCalc', attacker: p.attacker, defender: p.defender, base: p.damage,
-        shieldBefore: shieldBefore, reduced: r.reduced, actual: r.actual, blocked: false });
-      this.emit({ type: 'hpChange', player: p.defender, before: hpBefore, after: defender.hp, cause: 'attack', amount: r.actual });
+      // 個人サーバーへの攻撃
+      if (p.usedAuthLeak) defender.authLeaked = false;
+
+      if (p.blocked) {
+        this.emit({
+          type: 'damageCalc',
+          attacker: p.attacker,
+          defender: p.defender,
+          targetType: 'server',
+          attackKind: p.attackKind,
+          base: p.damage,
+          reduced: 0,
+          actual: 0,
+          blocked: true,
+          blockedBy: p.blockedBy
+        });
+      } else {
+        var hpBefore = defender.hp;
+        var shieldBefore = defender.shield;
+        var wafBefore = defender.waf;
+        var r = SBC.HP.takeAttack(defender, p.damage, {
+          attackKind: p.attackKind,
+          bypassFirewall: p.bypassFirewall
+        });
+        var calcEv = this.emit({
+          type: 'damageCalc',
+          attacker: p.attacker,
+          defender: p.defender,
+          targetType: 'server',
+          attackKind: p.attackKind,
+          base: p.damage,
+          baseDamage: p.baseDamage,
+          bonusReasons: p.bonusReasons,
+          shieldBefore: shieldBefore,
+          wafBefore: wafBefore,
+          fwReduced: r.fwReduced,
+          wafReduced: r.wafReduced,
+          wafBlocked: r.wafBlocked,
+          fwBypassed: r.fwBypassed,
+          reduced: r.reduced,
+          actual: r.actual,
+          blocked: false
+        });
+        calcEv.snap.players[p.defender].hp = hpBefore;
+
+        this.emit({
+          type: 'hpChange',
+          player: p.defender,
+          before: hpBefore,
+          after: defender.hp,
+          cause: 'attack',
+          amount: r.actual,
+          wafBlocked: r.wafBlocked
+        });
+
+        // 付加効果（WAF完全防御時は無効）
+        if (!r.wafBlocked) {
+          if (p.overload > 0 && r.actual > 0) {
+            defender.overload += p.overload;
+            this.emit({
+              type: 'overloadApplied',
+              attacker: p.attacker,
+              defender: p.defender,
+              amount: p.overload,
+              totalOverload: defender.overload
+            });
+          }
+          if (p.leakDeck && s.deck.length > 0) {
+            var topCard = s.deck[s.deck.length - 1];
+            var leakSummary = '山札の次のカード：『' + SBC.CARDS[topCard].name + '』';
+            attacker.intel.unshift(leakSummary);
+            if (attacker.intel.length > 5) attacker.intel.pop();
+            this.emit({
+              type: 'intelGained',
+              player: p.attacker,
+              targetPlayer: p.defender,
+              cause: 'sql_injection',
+              peekHand: [],
+              topDeck: topCard,
+              summary: leakSummary
+            });
+          }
+        }
+      }
     }
+
     // 反撃プログラムの1ダメージ（攻撃ではないのでファイアウォールでは軽減されない）
     if (p.counterDamage > 0) {
       var aBefore = attacker.hp;
@@ -238,7 +576,6 @@ SBC.Game.prototype = {
     this.updateWinner();
   },
 
-  // 勝敗判定を行い、決着していれば phase を 'over' にする
   updateWinner: function () {
     var w = SBC.Victory.check(this.state);
     if (w !== null) {

@@ -1,11 +1,9 @@
 // =============================================================
-// ui.js — 画面表示と入力の受け付け
+// ui.js — 画面表示・ドラッグ＆ドロップ・入力の受け付け
 //
 // ・ゲームのルールや計算はここに書かない。game.js の操作を呼ぶだけ。
 // ・操作の結果はイベントとして game.state.events に積まれる。
 //   それを playback.js が1つずつ取り出し、ここで表示・演出する。
-// ・盤面（HP・APなど）は「いま表示しているイベントの時点の状態（snap）」を描く。
-//   そのため演出をゆっくり見せても、表示と実際の状態が食い違わない。
 // =============================================================
 var SBC = globalThis.SBC = globalThis.SBC || {};
 
@@ -14,13 +12,37 @@ SBC.UI = (function () {
   var revealedFor = null; // 手札を見せている相手（null = カバー表示中）
   var coverFrom = 0;      // カバーに「直前に起きたこと」として出すイベントの始まり
   var confirmCtx = null;  // 確認画面で選んでいるもの
+  var mailModalUid = null;// 開いているメール確認モーダルの mailUid
+  var dragCtx = null;     // ドラッグ中のカード { handIndex, cardId }
   var animTimer = null;
-  // 対戦モード：null（未選択）/ 'cpu'（あなた＝プレイヤー1 対 CPU＝プレイヤー2）/ 'pvp'（2人対戦）
-  var mode = null;
-  var CPU = 1;            // CPU が操作するプレイヤーの index
+  var hpRaf = null;       // HPバー演出の requestAnimationFrame ID
+  var beamTimer = null;   // 攻撃光線を消すタイマー
+  var replaying = false;  // 「戻る」から現在のイベントへ戻った直後の連打防止中
+  var lastLogIndex = -2;  // 前回ログを描画した最後のイベント番号（スクロール維持用）
+  var mode = null;        // null / 'cpu' / 'pvp'
+  var CPU = 1;
   var cpuTimer = null;
+
   function isCpuTurn() {
     return mode === 'cpu' && game.state.phase !== 'over' && game.actingPlayerIndex() === CPU;
+  }
+  function isModalOpen() {
+    return !$('rules-modal').classList.contains('hidden') ||
+      !$('mode').classList.contains('hidden') ||
+      !$('confirm').classList.contains('hidden') ||
+      !$('mail-modal').classList.contains('hidden');
+  }
+  function cancelFx() {
+    if (hpRaf !== null) { cancelAnimationFrame(hpRaf); hpRaf = null; }
+    if (beamTimer !== null) { clearTimeout(beamTimer); beamTimer = null; }
+    var beam = $('beam');
+    if (beam) beam.className = 'beam hidden';
+  }
+  function syncPause() {
+    var paused = isModalOpen();
+    if (pb) pb.setPaused(paused);
+    if (paused) stopCpu();
+    else scheduleCpu();
   }
 
   var $ = function (id) { return document.getElementById(id); };
@@ -29,8 +51,11 @@ SBC.UI = (function () {
 
   // 演出の長さ（ミリ秒）。この間「次へ」は押せない
   var FX_TIME = {
-    cardUsed: 600, attackDeclared: 1000, shieldUp: 900, counter: 900, damageCalc: 500,
-    hpChange: 1100, heal: 1100, access: 500, draw: 700, pass: 300, turnChange: 300, gameOver: 400
+    cardUsed: 600, attackDeclared: 1000, shieldUp: 900, wafUp: 900, edrBlock: 900,
+    counter: 900, damageCalc: 500, hpChange: 1100, heal: 1100, overloadApplied: 700,
+    pcSummoned: 800, pcReplaced: 800, pcHijacked: 900, pcCleaned: 800,
+    mailArrived: 700, mailSent: 900, mailScanned: 700, mailOpened: 600, mailDeleted: 400,
+    apChange: 700, intelGained: 700, access: 500, draw: 700, pass: 300, turnChange: 400, gameOver: 400
   };
 
   // ---------- 小さな部品 ----------
@@ -58,8 +83,8 @@ SBC.UI = (function () {
     return '<svg width="' + w + '" height="' + h + '" viewBox="0 0 ' + w + ' ' + h + '" fill="none" stroke="currentColor" stroke-width="2">' + rows + '</svg>';
   }
 
-  // カードの表面
-  function cardFace(cardId, big) {
+  // カードの表面（big=true のときは使用対象も表示）
+  function cardFace(cardId, big, userIndex, target) {
     var def = SBC.CARDS[cardId];
     var c = el('div', 'card t-' + def.type + (big ? ' big' : ''));
     var top = el('div', 'c-top');
@@ -68,12 +93,15 @@ SBC.UI = (function () {
     c.appendChild(top);
     c.appendChild(el('div', 'c-name', def.name));
     c.appendChild(el('div', 'c-text', def.text));
+    if (big) {
+      var tText = userIndex !== undefined ? SBC.Describe.targetText(cardId, userIndex, target) : def.target;
+      c.appendChild(el('div', 'c-target', '対象：' + tText));
+    }
     c.appendChild(el('div', 'c-timing', '使用：' + SBC.CARD_TIMINGS[def.timing]));
     return c;
   }
 
   // ---------- いま表示する状態 ----------
-  // 再生中ならそのイベントの時点の写し、そうでなければ実際の状態
   function viewState() {
     var ev = currentLiveEvent();
     return ev ? ev.snap : game.snapshot();
@@ -81,15 +109,14 @@ SBC.UI = (function () {
   function currentLiveEvent() {
     return pb.showing !== null ? game.state.events[pb.showing] : null;
   }
-  // 画面に出し終えた（または表示中の）最後のイベントの index
   function lastShownIndex() {
     return pb.showing !== null ? pb.showing : pb.acked;
   }
   function isIdle() { return !pb.isPlaying() && !pb.isReviewing(); }
 
   // ---------- 描画 ----------
-  // anim: { player, hp } … HPの演出中、そのプレイヤーのHPを一時的にこの値で描く
   function render(anim) {
+    if (!anim && hpRaf !== null) { cancelAnimationFrame(hpRaf); hpRaf = null; }
     var v = viewState();
     renderTurnIndicator(v);
     renderPlayer(0, v, anim);
@@ -102,19 +129,15 @@ SBC.UI = (function () {
   }
 
   // ---------- CPU ----------
-  // CPU の番で、イベントをすべて見終えていたら、少し考えてから1手だけ行う。
-  // 行動のイベントを見終えると再び render → scheduleCpu が呼ばれ、次の1手に進む。
-  // （「戻る」で振り返っている間や演出中は、CPU は待つ）
   function scheduleCpu() {
-    if (cpuTimer || !isIdle() || !isCpuTurn()) return;
+    if (cpuTimer || !isIdle() || !isCpuTurn() || isModalOpen()) return;
     var mark = game.state.events.length;
     var think = pb.speed === 'fast' ? 400 : 1000;
     cpuTimer = setTimeout(function () {
       cpuTimer = null;
-      // 待っている間に状況が変わっていたら何もしない（二重に行動しないため）
-      if (!isIdle() || !isCpuTurn() || game.state.events.length !== mark) { render(); return; }
+      if (!isIdle() || !isCpuTurn() || isModalOpen() || game.state.events.length !== mark) { render(); return; }
       var r = SBC.AI.perform(game, SBC.AI.decide(game, CPU));
-      if (!r.ok) r = game.state.phase === 'response' ? game.pass() : game.endTurn(); // 念のための保険
+      if (!r.ok) r = game.state.phase === 'response' ? game.pass() : game.endTurn();
       if (r.ok) pb.sync(); else render();
     }, think);
   }
@@ -123,24 +146,30 @@ SBC.UI = (function () {
     cpuTimer = null;
   }
 
-  // モードを選んで新しい対戦を始める
   function startGame(m) {
     stopCpu();
     clearTimeout(animTimer);
+    cancelFx();
+    clearDropHighlights();
+    replaying = false;
+    lastLogIndex = -2;
     mode = m;
     SBC.Describe.setNames(m === 'cpu' ? ['あなた', 'CPU'] : ['プレイヤー1', 'プレイヤー2']);
     game.reset();
     pb.reset();
-    revealedFor = m === 'cpu' ? 0 : null; // CPU戦では画面の受け渡しをしない（あなたの手札だけ表示）
+    revealedFor = m === 'cpu' ? 0 : null;
     coverFrom = 0;
     closeConfirm();
+    closeMailModal();
     $('mode-label').textContent = m === 'cpu' ? 'CPU対戦' : '2人対戦';
     $('mode').classList.add('hidden');
+    syncPause();
     render();
   }
   function openModeSelect(canCancel) {
     $('mode-cancel-wrap').classList.toggle('hidden', !canCancel);
     $('mode').classList.remove('hidden');
+    syncPause();
   }
 
   function renderTurnIndicator(v) {
@@ -152,15 +181,16 @@ SBC.UI = (function () {
     box.appendChild(who);
   }
 
-  // イベントに合わせて、パネルに付ける目印（攻撃対象・防御中など）
   function markFor(i) {
     var ev = currentLiveEvent();
     if (!ev) return '';
     switch (ev.type) {
-      case 'attackDeclared': return i === ev.defender ? 'targeted' : (i === ev.attacker ? 'attacking' : '');
-      case 'damageCalc': return i === ev.defender ? 'targeted' : '';
+      case 'attackDeclared':
+        if (i === ev.defender) return ev.targetType === 'pc' ? 'pc-targeted' : 'targeted';
+        return i === ev.attacker ? 'attacking' : '';
+      case 'damageCalc': return i === ev.defender && ev.targetType !== 'pc' ? 'targeted' : '';
       case 'hpChange': return i === ev.player ? 'damaged' : '';
-      case 'shieldUp': case 'counter': return i === ev.player ? 'shielded' : '';
+      case 'shieldUp': case 'wafUp': case 'counter': case 'edrBlock': return i === ev.player ? 'shielded' : '';
       case 'heal': return i === ev.player ? 'healed' : '';
       case 'cardUsed': return i === ev.player ? 'acting' : '';
     }
@@ -186,19 +216,37 @@ SBC.UI = (function () {
     head.appendChild(tag);
     panel.appendChild(head);
 
-    // PC と 個人サーバー
+    // PC一覧 と 個人サーバー
     var low = hpShown <= SBC.Config.MAX_HP * 0.3;
     var mark = markFor(i);
+    var ev = currentLiveEvent();
     var dev = el('div', 'devices');
     dev.style.color = PLAYER_COLORS[i];
-    var pc = el('div', 'device pc' + (mark === 'attacking' || mark === 'acting' ? ' glow' : ''));
-    pc.innerHTML = pcSvg(58) + 'PC';
-    var sv = el('div', 'device server' + (low ? ' hurt' : '') + (mark ? ' ' + mark : ''));
+
+    var pcGroup = el('div', 'pc-group');
+    p.pcs.forEach(function (pc, pcIdx) {
+      var isHijacked = pc.status === 'hijacked';
+      var pcTargeted = mark === 'pc-targeted' && ev && ev.pcIndex === pcIdx;
+      var pcEl = el('div', 'device pc' + (isHijacked ? ' hijacked' : '') + (mark === 'attacking' || mark === 'acting' ? ' glow' : '') + (pcTargeted ? ' targeted' : ''));
+      pcEl.id = 'pc-' + i + '-' + pcIdx;
+      pcEl.innerHTML = pcSvg(44) + '<div>' + pc.name + '</div>';
+      pcEl.appendChild(el('span', 'pc-badge ' + (isHijacked ? 'bad' : 'ok'), isHijacked ? '乗っ取り中' : '正常'));
+      if (pcTargeted) pcEl.appendChild(el('div', 'mark-label', 'PC攻撃対象'));
+      pcGroup.appendChild(pcEl);
+    });
+    if (p.pcs.length < SBC.Config.MAX_PCS) {
+      var slot = el('div', 'pc-add-slot', '＋ PC増設\n(' + p.pcs.length + '/' + SBC.Config.MAX_PCS + ')');
+      slot.id = 'pc-add-' + i;
+      pcGroup.appendChild(slot);
+    }
+    dev.appendChild(pcGroup);
+
+    var sv = el('div', 'device server' + (low ? ' hurt' : '') + (mark && mark !== 'pc-targeted' ? ' ' + mark : ''));
     sv.id = 'server-' + i;
-    sv.innerHTML = serverSvg(54, 70, false) + '個人サーバー';
+    sv.innerHTML = serverSvg(50, 64, false) + '個人サーバー';
     if (low) sv.style.color = 'var(--danger)';
     if (mark === 'targeted') sv.appendChild(el('div', 'mark-label', '攻撃対象'));
-    dev.appendChild(pc); dev.appendChild(sv);
+    dev.appendChild(sv);
     panel.appendChild(dev);
 
     // HP（数値とゲージ）
@@ -217,21 +265,71 @@ SBC.UI = (function () {
     hp.appendChild(bar);
     panel.appendChild(hp);
 
-    // AP（数値と目盛り）
+    // AP（数値と目盛り：正常なPC台数に応じて上限が変化）
+    var maxAp = p.maxAp || SBC.Config.AP_PER_TURN;
     var ap = el('div', 'stat');
     var apRow = el('div', 'stat-row');
-    // 相手のターン中に見えているAPは「前のターンの残り」＝防御・カウンターに使えるAP
-    apRow.appendChild(el('span', '', v.current === i ? 'AP' : 'AP（前のターンの残り・防御用）'));
-    apRow.appendChild(el('strong', '', p.ap + ' / ' + SBC.Config.MAX_AP));
+    apRow.appendChild(el('span', '', v.current === i ? 'AP（正常PCで上限増）' : 'AP（前のターンの残り・防御用）'));
+    apRow.appendChild(el('strong', '', p.ap + ' / ' + maxAp));
     ap.appendChild(apRow);
     var pips = el('div', 'pips');
-    for (var k = 0; k < SBC.Config.MAX_AP; k++) pips.appendChild(el('div', 'pip' + (k < p.ap ? ' on' : '')));
+    for (var k = 0; k < maxAp; k++) pips.appendChild(el('div', 'pip' + (k < p.ap ? ' on' : '')));
     ap.appendChild(pips);
     panel.appendChild(ap);
 
-    if (p.shield > 0) panel.appendChild(el('div', 'shield', '🛡 ファイアウォール待機中：次の攻撃を ' + p.shield + ' 軽減'));
+    // 防御・状態バッジ
+    var badges = el('div', 'status-badges');
+    if (p.shield > 0) badges.appendChild(el('span', 'shield', '🛡 FW待機：−' + p.shield));
+    if (p.waf > 0) badges.appendChild(el('span', 'shield waf', '🧱 WAF待機：SQLi完全防御／−' + p.waf));
+    if (p.overload > 0) badges.appendChild(el('span', 'shield overload', '⚡ 過負荷：次ターンAP −' + p.overload));
+    if (p.authLeaked) badges.appendChild(el('span', 'shield warn', '🔑 認証流出：次の被攻撃+2＆FW貫通'));
+    if (badges.childNodes.length) panel.appendChild(badges);
 
-    // 手札（ここでは常に裏向き。表は下の手札エリアに本人にだけ出す）
+    // 受信トレイ
+    var inboxBox = el('div', 'inbox-box');
+    inboxBox.id = 'inbox-' + i;
+    var ibHead = el('div', 'inbox-head');
+    ibHead.appendChild(el('span', '', '✉ 受信トレイ（' + p.inbox.length + ' / ' + SBC.Config.MAX_INBOX + '）'));
+    if (revealedFor === i && p.inbox.length > 0 && isIdle() && game.state.phase === 'main' && game.state.current === i) {
+      ibHead.appendChild(el('span', '', 'クリックで確認'));
+    }
+    inboxBox.appendChild(ibHead);
+    var ibList = el('div', 'inbox-list');
+    if (!p.inbox.length) {
+      ibList.appendChild(el('span', 'empty', 'メールなし'));
+    } else {
+      var canOpenMail = isIdle() && revealedFor === i && game.state.phase === 'main' && game.state.current === i;
+      p.inbox.forEach(function (mail) {
+        var btn = el('button', 'mail-item' + (revealedFor === i && mail.inspected ? (mail.safe ? ' safe' : ' danger') : ''));
+        btn.type = 'button';
+        btn.id = 'mail-item-' + mail.uid;
+        btn.disabled = !canOpenMail;
+        if (revealedFor === i) {
+          var tagCls = mail.inspected ? (mail.safe ? 'safe' : 'danger') : 'unknown';
+          var tagTxt = mail.inspected ? (mail.safe ? '安全' : '危険') : '未解析';
+          btn.appendChild(el('span', 'mail-tag ' + tagCls, tagTxt));
+          btn.appendChild(el('span', 'mail-sub', mail.subject));
+          if (canOpenMail) {
+            btn.addEventListener('click', function () { openMailModal(mail.uid); });
+          }
+        } else {
+          btn.appendChild(el('span', 'mail-tag unknown', '非公開'));
+          btn.appendChild(el('span', 'mail-sub', '受信メール（本人のみ閲覧可能）'));
+        }
+        ibList.appendChild(btn);
+      });
+    }
+    inboxBox.appendChild(ibList);
+    panel.appendChild(inboxBox);
+
+    // 取得した有力な情報（本人にだけ表示）
+    if (revealedFor === i && p.intel && p.intel.length > 0) {
+      var intel = el('div', 'intel-box');
+      intel.appendChild(el('div', '', '🔍 取得情報：' + p.intel[0]));
+      panel.appendChild(intel);
+    }
+
+    // 手札（裏向き）
     panel.appendChild(el('div', 'zone-title', '手札 ' + p.hand.length + ' 枚'));
     var backs = el('div', 'backs');
     p.hand.forEach(function () { backs.appendChild(el('div', 'card-back')); });
@@ -253,16 +351,21 @@ SBC.UI = (function () {
     $('deck-count').textContent = v.deck;
     var btn = $('btn-access');
     btn.textContent = 'アクセスしてカードを1枚取得（AP ' + SBC.Config.ACCESS_COST + '）';
-    // 再生中・カバー中は押せない。理由は確認画面で出すので、条件を満たさなくても押せる
-    btn.disabled = !isIdle() || revealedFor === null || game.state.phase !== 'main' || revealedFor !== game.state.current;
+    var canClick = isIdle() && revealedFor !== null && game.state.phase === 'main' && revealedFor === game.state.current;
+    btn.disabled = !canClick;
+    var why = canClick ? game.checkAccess(revealedFor) : null;
+    btn.classList.toggle('btn-dim', !!why);
+    btn.title = why ? 'クリックして理由を確認：' + why : 'AP' + SBC.Config.ACCESS_COST + 'でカードを1枚取得（確認画面が開きます）';
     var ev = currentLiveEvent();
     $('central-server').classList.toggle('active', !!ev && (ev.type === 'access' || ev.type === 'draw'));
   }
 
-  // 戦闘ログ：同じ操作・同じプレイヤーのイベントを1つのまとまりにし、新しいまとまりを上に出す
+  // 戦闘ログ
   function renderLog() {
     var events = game.state.events;
     var last = lastShownIndex();
+    var log = $('log');
+    var prevScroll = log.scrollTop;
     var blocks = [];
     for (var i = 0; i <= last; i++) {
       var ev = events[i];
@@ -276,7 +379,6 @@ SBC.UI = (function () {
       }
       b.lines = b.lines.concat(lines);
     }
-    var log = $('log');
     log.innerHTML = '';
     if (!blocks.length) log.appendChild(el('div', 'empty', 'まだ何も起きていません'));
     blocks.reverse().forEach(function (b, n) {
@@ -287,23 +389,28 @@ SBC.UI = (function () {
       b.lines.forEach(function (t) { box.appendChild(el('div', 'log-line', t)); });
       log.appendChild(box);
     });
-    log.scrollTop = 0;
+    log.scrollTop = last !== lastLogIndex ? 0 : prevScroll;
+    lastLogIndex = last;
   }
 
-  // 下部：イベント表示（再生中・振り返り中） または 手札
+  // 下部：イベント表示 または 手札
   function renderBottom() {
     var s = game.state;
     var prompt = $('prompt');
     prompt.className = 'prompt';
 
-    // 進行ボタン
-    $('btn-next').disabled = !pb.canNext();
+    var canNext = pb.canNext();
+    $('btn-next').disabled = !canNext;
+    $('btn-next').classList.toggle('waiting', canNext && !pb.isReviewing() && pb.speed === 'manual');
     $('btn-back').disabled = !pb.canBack();
     var idle = isIdle();
     var canAct = idle && revealedFor !== null && s.phase !== 'over' && revealedFor === game.actingPlayerIndex();
     $('btn-end').classList.toggle('hidden', canAct && s.phase === 'response');
     $('btn-end').disabled = !(canAct && s.phase === 'main');
-    $('btn-end').title = canAct ? '' : 'イベントを最後まで確認してから終了できます';
+    if (!idle) $('btn-end').title = 'イベントを最後まで確認してから終了できます';
+    else if (isCpuTurn()) $('btn-end').title = 'CPU の行動中は終了できません';
+    else if (s.phase === 'response') $('btn-end').title = '防御タイミング中はターンを終了できません';
+    else $('btn-end').title = '';
     $('btn-pass').classList.toggle('hidden', !(canAct && s.phase === 'response'));
 
     var stageEv = pb.isReviewing() ? s.events[pb.reviewing] : currentLiveEvent();
@@ -315,13 +422,13 @@ SBC.UI = (function () {
       if (pb.isReviewing()) {
         prompt.className = 'prompt review';
         prompt.textContent = '過去のイベントを表示中です（ゲームの状態は戻っていません）。「次へ」で新しいほうへ戻ります。';
-      } else if (pb.busy) {
+      } else if (pb.busy && !replaying) {
         prompt.textContent = '演出中…';
       } else if (pb.speed === 'manual') {
         prompt.className = 'prompt wait';
         prompt.textContent = '内容を確認したら「次へ」を押してください。';
       } else {
-        prompt.textContent = '自動で進みます（' + SBC.SPEEDS[pb.speed].label + '）。「戻る」で見直すと自動進行は止まります。';
+        prompt.textContent = '自動で進みます（' + SBC.SPEEDS[pb.speed].label + '）。「次へ」ですぐ進める／「戻る」で見直すと自動進行は止まります。';
       }
       return;
     }
@@ -331,41 +438,76 @@ SBC.UI = (function () {
   function renderStage(ev, reviewing) {
     var events = game.state.events;
     var same = events.filter(function (e) { return e.action === ev.action; });
-    var step = same.indexOf(ev) + 1;
+    var idx = same.indexOf(ev);
+    var step = idx + 1;
     $('stage').className = 'stage' + (reviewing ? ' reviewing' : '');
     $('stage-step').textContent = (reviewing ? '【振り返り】' : '') + 'ステップ ' + step + ' / ' + same.length;
+    var pills = $('stage-pills');
+    pills.innerHTML = '';
+    same.forEach(function (e, k) {
+      var cls = 'stage-pill' + (k === idx ? ' current' : (k < idx ? ' done' : ''));
+      pills.appendChild(el('span', cls, SBC.Describe.title(e)));
+    });
     $('stage-title').textContent = SBC.Describe.title(ev);
     var ul = $('stage-lines');
     ul.innerHTML = '';
     SBC.Describe.lines(ev, revealedFor).forEach(function (t) { ul.appendChild(el('li', '', t)); });
 
-    // 左側の大きな表示
+    var wait = SBC.SPEEDS[pb.speed].wait;
+    var showAuto = !reviewing && !pb.busy && !pb.paused && wait !== null;
+    var autoWrap = $('stage-auto');
+    autoWrap.classList.toggle('hidden', !showAuto);
+    if (showAuto) {
+      var autoBar = $('stage-auto-bar');
+      autoBar.style.animation = 'none';
+      void autoBar.offsetWidth;
+      autoBar.style.animation = 'autoShrink ' + wait + 'ms linear forwards';
+    }
+
     var box = $('stage-card');
     box.innerHTML = '';
     if (ev.type === 'cardUsed') {
-      box.appendChild(cardFace(ev.cardId, true));
+      box.appendChild(cardFace(ev.cardId, true, ev.player, ev.target));
     } else if (ev.type === 'draw') {
-      if (revealedFor === ev.player) box.appendChild(cardFace(ev.cardId, true));
+      if (revealedFor === ev.player) box.appendChild(cardFace(ev.cardId, true, ev.player));
       else box.appendChild(el('div', 'card-back big'));
     } else {
       box.appendChild(bigInfo(ev));
     }
   }
 
-  // カード以外のイベントで、左側に大きく出す要点
   function bigInfo(ev) {
     var b = el('div', 'big-info');
     var main = '', sub = '';
     switch (ev.type) {
-      case 'attackDeclared': main = '⚔ ' + ev.damage; sub = name(ev.defender) + 'のサーバーへ'; break;
+      case 'attackDeclared':
+        main = ev.targetType === 'pc' ? '💻 侵入' : '⚔ ' + ev.damage;
+        sub = ev.targetType === 'pc' ? name(ev.defender) + 'の ' + ev.pcName + ' へ' : name(ev.defender) + 'のサーバーへ';
+        break;
       case 'shieldUp': main = '🛡 −' + ev.amount; sub = ev.response ? 'この攻撃を軽減' : '次の攻撃を軽減'; break;
+      case 'wafUp': main = '🧱 WAF'; sub = 'SQLi完全防御／−' + ev.amount; break;
+      case 'edrBlock': main = '🛡 EDR'; sub = ev.pcName + 'への侵入を遮断'; break;
       case 'counter': main = '⛨ 0'; sub = '攻撃を防いだ'; break;
       case 'pass': main = '—'; sub = '防御なし'; break;
       case 'damageCalc':
-        main = ev.blocked ? '0' : (ev.reduced > 0 ? ev.base + '−' + ev.reduced + '=' + ev.actual : String(ev.actual));
+        if (ev.blocked) main = '0';
+        else if (ev.wafBlocked) main = 'WAF 0';
+        else main = ev.reduced > 0 ? ev.base + '−' + ev.reduced + '=' + ev.actual : String(ev.actual);
         sub = 'ダメージ'; break;
       case 'hpChange': main = Math.max(0, ev.before) + '→' + Math.max(0, ev.after); sub = name(ev.player) + 'のHP'; break;
       case 'heal': main = ev.hpBefore + '→' + ev.hpAfter; sub = name(ev.player) + 'のHP'; break;
+      case 'overloadApplied': main = '⚡ −' + ev.amount; sub = name(ev.defender) + 'の次ターンAP'; break;
+      case 'pcSummoned': main = '💻 ＋1'; sub = ev.pcName + '（最大AP ' + ev.maxApAfter + '）'; break;
+      case 'pcReplaced': main = '♻ 入替'; sub = ev.oldName + '→' + ev.newName; break;
+      case 'pcHijacked': main = '☠ 乗っ取り'; sub = ev.pcName + '（最大AP ' + ev.maxApAfter + '）'; break;
+      case 'pcCleaned': main = '✨ 修復'; sub = ev.pcName + ' が正常化'; break;
+      case 'mailArrived': main = '✉ 着信'; sub = name(ev.player) + 'の受信トレイ'; break;
+      case 'mailSent': main = '✉ 送信'; sub = name(ev.defender) + 'へ偽装メール'; break;
+      case 'mailScanned': main = ev.safe ? '✅ 安全' : '⚠ 危険'; sub = 'メール解析'; break;
+      case 'mailOpened': main = ev.safe ? '🎁 正規' : '💀 罠'; sub = 'メール開封'; break;
+      case 'mailDeleted': main = '🗑 削除'; sub = 'メールを破棄'; break;
+      case 'apChange': main = (ev.delta >= 0 ? '+' : '−') + Math.abs(ev.delta) + ' AP'; sub = ev.before + '→' + ev.after; break;
+      case 'intelGained': main = '🔍 情報'; sub = name(ev.player) + 'が取得'; break;
       case 'access': main = 'AP −' + SBC.Config.ACCESS_COST; sub = '中央サーバー'; break;
       case 'turnChange': main = 'ターン ' + ev.turnNumber; sub = name(ev.to) + 'へ'; break;
       case 'gameOver': main = ev.winner === 'draw' ? '引き分け' : '勝利'; sub = ev.winner === 'draw' ? '' : name(ev.winner); break;
@@ -373,6 +515,108 @@ SBC.UI = (function () {
     b.appendChild(el('div', 'big-main', main));
     b.appendChild(el('div', 'big-sub', sub));
     return b;
+  }
+
+  // ---------- ドラッグ＆ドロップ ----------
+  function clearDropHighlights() {
+    dragCtx = null;
+    document.querySelectorAll('.drop-target').forEach(function (node) {
+      node.classList.remove('drop-target', 'drop-hover');
+      node.ondragover = null;
+      node.ondragleave = null;
+      node.ondrop = null;
+      var hint = node.querySelector('.drop-hint');
+      if (hint) hint.remove();
+    });
+    document.querySelectorAll('.card.dragging').forEach(function (n) { n.classList.remove('dragging'); });
+  }
+
+  function makeDropTarget(node, label, targetObj) {
+    if (!node) return;
+    node.classList.add('drop-target');
+    var hint = el('div', 'drop-hint', label);
+    node.appendChild(hint);
+    node.ondragover = function (e) {
+      e.preventDefault();
+      node.classList.add('drop-hover');
+    };
+    node.ondragleave = function () {
+      node.classList.remove('drop-hover');
+    };
+    node.ondrop = function (e) {
+      e.preventDefault();
+      var ctx = dragCtx;
+      clearDropHighlights();
+      if (!ctx) return;
+      openConfirm({ kind: 'card', handIndex: ctx.handIndex, cardId: ctx.cardId, target: targetObj });
+    };
+  }
+
+  function highlightDropTargets(handIndex, cardId) {
+    clearDropHighlights();
+    if (!isIdle() || revealedFor === null) return;
+    var def = SBC.CARDS[cardId];
+    var me = revealedFor;
+    var enemy = (me + 1) % 2;
+    var s = game.state;
+    var selfP = s.players[me];
+    var enemyP = s.players[enemy];
+
+    dragCtx = { handIndex: handIndex, cardId: cardId };
+
+    if (s.phase === 'response') {
+      if (def.effect.kind === 'edr') {
+        makeDropTarget($('pc-' + me + '-' + s.pending.pcIndex), 'ドロップでPC防御', {});
+      } else {
+        makeDropTarget($('server-' + me), 'ドロップで防御・反撃', {});
+      }
+      return;
+    }
+
+    switch (def.targetScope) {
+      case 'enemy_any':
+        makeDropTarget($('server-' + enemy), 'ドロップ：サーバー攻撃', { targetType: 'server' });
+        enemyP.pcs.forEach(function (pc, idx) {
+          makeDropTarget($('pc-' + enemy + '-' + idx), 'ドロップ：' + pc.name + '攻撃', { targetType: 'pc', pcIndex: idx, pcName: pc.name });
+        });
+        break;
+      case 'enemy_server':
+        makeDropTarget($('server-' + enemy), 'ドロップ：サーバー攻撃', { targetType: 'server' });
+        break;
+      case 'enemy_inbox':
+        makeDropTarget($('inbox-' + enemy), 'ドロップ：偽メール送信', { targetType: 'inbox' });
+        break;
+      case 'self_server':
+        makeDropTarget($('server-' + me), 'ドロップ：サーバーへ適用', {});
+        break;
+      case 'self_pc':
+        selfP.pcs.forEach(function (pc, idx) {
+          if (pc.status === 'hijacked') {
+            makeDropTarget($('pc-' + me + '-' + idx), 'ドロップ：' + pc.name + '修復', { pcIndex: idx, pcName: pc.name });
+          }
+        });
+        break;
+      case 'self_pc_slot':
+        if (selfP.pcs.length < SBC.Config.MAX_PCS) {
+          makeDropTarget($('pc-add-' + me), 'ドロップ：新品PC召喚', { mode: 'add' });
+        }
+        selfP.pcs.forEach(function (pc, idx) {
+          if (pc.status === 'hijacked') {
+            makeDropTarget($('pc-' + me + '-' + idx), 'ドロップ：廃棄して入替', { mode: 'replace', pcIndex: idx, pcName: pc.name });
+          }
+        });
+        break;
+      case 'self_inbox':
+        selfP.inbox.forEach(function (mail) {
+          if (!mail.inspected) {
+            makeDropTarget($('mail-item-' + mail.uid), 'ドロップ：メール解析', { mailUid: mail.uid, subject: mail.subject });
+          }
+        });
+        break;
+      case 'central':
+        makeDropTarget($('central-server'), 'ドロップ：カード取得', {});
+        break;
+    }
   }
 
   function renderHand(prompt) {
@@ -385,8 +629,7 @@ SBC.UI = (function () {
       return;
     }
     var p = s.players[revealedFor];
-    $('hand-title').textContent = name(revealedFor) + ' の手札（' + p.hand.length + '枚）— あなたにだけ表示されています。カードを選ぶと確認画面が出ます。';
-    // 防御タイミングで、しかも防御するのが手札を見ている本人のとき
+    $('hand-title').textContent = name(revealedFor) + ' の手札（' + p.hand.length + '枚）— クリック または 対象のPC／サーバー／受信トレイへドラッグして確認画面を開きます。';
     var isResponse = s.phase === 'response' && game.actingPlayerIndex() === revealedFor;
     if (s.phase === 'over') {
       prompt.textContent = 'ゲーム終了';
@@ -396,18 +639,38 @@ SBC.UI = (function () {
         : 'CPU のターンです。CPU が考えています…（CPU の行動も1つずつ表示されます）';
     } else if (isResponse) {
       prompt.className = 'prompt response';
-      prompt.textContent = '⚠ 防御タイミング：' + name(s.pending.attacker) + 'の攻撃（' + s.pending.damage + 'ダメージ）！ ' +
-        '防御・カウンターのカードを1枚まで使えます（前のターンの残りAP ' + p.ap + ' を消費。足りなければ防御できません）。使わないなら「防御しない」。時間制限はありません。';
+      var atkTarget = s.pending.targetType === 'pc'
+        ? 'あなたの ' + s.pending.pcName + ' への侵入攻撃'
+        : 'サーバー攻撃（' + s.pending.damage + 'ダメージ' + (s.pending.bypassFirewall ? '・FW貫通' : '') + '）';
+      prompt.textContent = '⚠ 防御タイミング：' + name(s.pending.attacker) + 'の ' + atkTarget + '！ ' +
+        '防御・カウンターを1枚まで使えます（前のターンの残りAP ' + p.ap + '）。使わないなら「防御しない」。';
     } else {
-      prompt.textContent = 'あなたのターン：カードを選ぶ／中央サーバーにアクセス。終わったら「ターン終了」。残ったAPは相手のターン中の防御に使えます。';
+      prompt.textContent = 'あなたのターン：カードをドラッグ／クリックして使用、受信トレイのメール確認、中央サーバーへアクセス。終わったら「ターン終了」。';
     }
     p.hand.forEach(function (id, idx) {
       var why = game.checkCard(revealedFor, idx);
       var c = cardFace(id, false);
       c.classList.add('selectable');
       if (why) c.classList.add('disabled');
-      else if (isResponse) c.classList.add('highlight');
-      c.appendChild(el('div', 'c-why', why ? '✕ ' + why : '▶ 選んで確認'));
+      else {
+        c.classList.add('draggable-hint');
+        if (isResponse) c.classList.add('highlight');
+        c.draggable = true;
+        c.addEventListener('dragstart', function (e) {
+          c.classList.add('dragging');
+          if (e.dataTransfer) {
+            e.dataTransfer.effectAllowed = 'move';
+            e.dataTransfer.setData('text/plain', String(idx));
+          }
+          highlightDropTargets(idx, id);
+          $('prompt').textContent = 'ドラッグ中：黄色く光っている対象（PC・サーバー・受信トレイなど）へドロップしてください。';
+        });
+        c.addEventListener('dragend', function () {
+          clearDropHighlights();
+          renderBottom();
+        });
+      }
+      c.appendChild(el('div', 'c-why', why ? '✕ ' + why : '▶ ドラッグ または クリック'));
       c.tabIndex = 0;
       c.addEventListener('click', function () { openConfirm({ kind: 'card', handIndex: idx, cardId: id }); });
       c.addEventListener('keydown', function (e) { if (e.key === 'Enter') openConfirm({ kind: 'card', handIndex: idx, cardId: id }); });
@@ -420,7 +683,6 @@ SBC.UI = (function () {
     var s = game.state;
     var idle = isIdle();
 
-    // 勝敗画面：決着のイベントを見終えてから出す
     var over = s.phase === 'over' && idle;
     $('result').classList.toggle('hidden', !over);
     if (over) {
@@ -429,13 +691,12 @@ SBC.UI = (function () {
       else { t.textContent = name(s.winner) + ' の勝利！'; t.style.color = PLAYER_COLORS[s.winner]; }
       $('result-detail').innerHTML = '';
       s.players.forEach(function (p, i) {
-        $('result-detail').appendChild(el('div', '', name(i) + '：サーバーHP ' + Math.max(0, p.hp)));
+        $('result-detail').appendChild(el('div', '', name(i) + '：サーバーHP ' + Math.max(0, p.hp) + '（正常PC ' + SBC.Player.healthyPcCount(p) + '/' + p.pcs.length + '）'));
       });
       $('cover').classList.add('hidden');
       return;
     }
 
-    // カバー（画面の受け渡し）：2人対戦のときだけ。イベントを最後まで見終えてから出す
     var acting = game.actingPlayerIndex();
     if (mode === 'pvp' && idle && revealedFor !== null && revealedFor !== acting) revealedFor = null;
     var covered = mode === 'pvp' && idle && revealedFor === null;
@@ -449,7 +710,7 @@ SBC.UI = (function () {
     if (s.phase === 'response') {
       $('cover-kind').textContent = '⚠ 防御タイミング';
       title.textContent = name(acting) + ' に画面を渡してください';
-    } else if (!lastEv || lastEv.type === 'turnChange') {
+    } else if (!lastEv || lastEv.type === 'turnChange' || lastEv.type === 'mailArrived') {
       $('cover-kind').textContent = 'ターン ' + s.turnNumber;
       title.textContent = name(acting) + ' の番です';
     } else {
@@ -470,31 +731,113 @@ SBC.UI = (function () {
     $('btn-reveal').textContent = name(acting) + '：手札を表示する';
   }
 
+  // ---------- 確認画面のターゲット選択肢を生成 ----------
+  function buildTargetOptions(cardId, me) {
+    var def = SBC.CARDS[cardId];
+    var s = game.state;
+    var selfP = s.players[me];
+    var enemy = (me + 1) % 2;
+    var enemyP = s.players[enemy];
+    var opts = [];
+
+    if (s.phase === 'response') return opts;
+
+    if (def.targetScope === 'enemy_any') {
+      opts.push({ label: '🛡 ' + name(enemy) + 'の個人サーバー', value: { targetType: 'server' } });
+      enemyP.pcs.forEach(function (pc, idx) {
+        opts.push({
+          label: '💻 ' + name(enemy) + 'の ' + pc.name + (pc.status === 'hijacked' ? '（乗っ取り済→追撃2）' : '（乗っ取り）'),
+          value: { targetType: 'pc', pcIndex: idx, pcName: pc.name }
+        });
+      });
+    } else if (def.targetScope === 'self_pc_slot') {
+      if (selfP.pcs.length < SBC.Config.MAX_PCS) {
+        opts.push({ label: '＋ 新しいPCを召喚（最大AP+2）', value: { mode: 'add' } });
+      }
+      selfP.pcs.forEach(function (pc, idx) {
+        if (pc.status === 'hijacked') {
+          opts.push({ label: '♻ ' + pc.name + '（乗っ取り中）を捨てて新品に入替', value: { mode: 'replace', pcIndex: idx, pcName: pc.name } });
+        }
+      });
+    } else if (def.targetScope === 'self_pc') {
+      selfP.pcs.forEach(function (pc, idx) {
+        if (pc.status === 'hijacked') {
+          opts.push({ label: '✨ ' + pc.name + ' をEDRで修復', value: { pcIndex: idx, pcName: pc.name } });
+        }
+      });
+    } else if (def.targetScope === 'self_inbox') {
+      selfP.inbox.forEach(function (mail) {
+        if (!mail.inspected) {
+          opts.push({ label: '✉ ' + mail.subject, value: { mailUid: mail.uid, subject: mail.subject } });
+        }
+      });
+    }
+    return opts;
+  }
+
+  function sameTarget(a, b) {
+    if (!a && !b) return true;
+    if (!a || !b) return false;
+    return a.targetType === b.targetType && a.pcIndex === b.pcIndex && a.mode === b.mode && a.mailUid === b.mailUid;
+  }
+
   // ---------- 確認画面 ----------
   function openConfirm(ctx) {
     if (!isIdle() || revealedFor === null) return;
     var s = game.state;
-    var p = s.players[revealedFor];
-    ctx.eventCount = s.events.length; // 確認画面を開いた時点の状態の目印
+    ctx.eventCount = s.events.length;
+    if (ctx.kind === 'card') {
+      var opts = buildTargetOptions(ctx.cardId, revealedFor);
+      if (!ctx.target && opts.length > 0) ctx.target = opts[0].value;
+      ctx.targetOptions = opts;
+    }
     confirmCtx = ctx;
-    var box = $('confirm-card'), info = $('confirm-info');
-    box.innerHTML = ''; info.innerHTML = '';
+    renderConfirm();
+    $('confirm').classList.remove('hidden');
+    syncPause();
+  }
+
+  function renderConfirm() {
+    var ctx = confirmCtx;
+    if (!ctx) return;
+    var s = game.state;
+    var p = s.players[revealedFor];
+    var box = $('confirm-card'), info = $('confirm-info'), tBox = $('confirm-targets');
+    box.innerHTML = ''; info.innerHTML = ''; tBox.innerHTML = '';
+    tBox.classList.add('hidden');
     var why, rows, okLabel;
+
     if (ctx.kind === 'card') {
       var def = SBC.CARDS[ctx.cardId];
-      why = game.checkCard(revealedFor, ctx.handIndex);
-      box.appendChild(cardFace(ctx.cardId, true));
+      why = game.checkCard(revealedFor, ctx.handIndex, ctx.target);
+      box.appendChild(cardFace(ctx.cardId, true, revealedFor, ctx.target));
       $('confirm-kind').textContent = s.phase === 'response' ? '防御・カウンターの確認' : 'カード使用の確認';
       rows = [
         ['カード名', def.name],
         ['種類', SBC.CARD_TYPES[def.type].label],
         ['消費AP', def.ap + (s.phase === 'response' ? '（前のターンの残りAP ' : '（いまのAP ') + p.ap + (why ? '' : ' → 使用後 ' + (p.ap - def.ap)) + '）'],
         ['効果', def.text],
-        ['使用対象', SBC.Describe.targetText(ctx.cardId, revealedFor)],
+        ['使用対象', SBC.Describe.targetText(ctx.cardId, revealedFor, ctx.target)],
         ['使えるとき', SBC.CARD_TIMINGS[def.timing]],
         ['参考（実際の技術）', def.real + '　※ゲームの効果とは別物です']
       ];
       okLabel = def.verb;
+
+      if (ctx.targetOptions && ctx.targetOptions.length > 1) {
+        tBox.classList.remove('hidden');
+        tBox.appendChild(el('div', 'confirm-targets-title', '対象を選んでください（ドラッグ先を変更することもできます）：'));
+        var list = el('div', 'target-options');
+        ctx.targetOptions.forEach(function (opt) {
+          var b = el('button', 'target-opt' + (sameTarget(ctx.target, opt.value) ? ' selected' : ''), opt.label);
+          b.type = 'button';
+          b.addEventListener('click', function () {
+            ctx.target = opt.value;
+            renderConfirm();
+          });
+          list.appendChild(b);
+        });
+        tBox.appendChild(list);
+      }
     } else {
       why = game.checkAccess(revealedFor);
       var sv = el('div', 'big-info');
@@ -518,15 +861,14 @@ SBC.UI = (function () {
     var ok = $('btn-confirm-ok');
     ok.textContent = okLabel;
     ok.disabled = !!why;
-    $('confirm').classList.remove('hidden');
   }
 
   function closeConfirm() {
     confirmCtx = null;
     $('confirm').classList.add('hidden');
+    syncPause();
   }
 
-  // 確認画面の「実行」：1回だけ実行する（連打・状態が変わったあとの実行は無視）
   function runConfirm() {
     var ctx = confirmCtx;
     closeConfirm();
@@ -534,40 +876,97 @@ SBC.UI = (function () {
     var r;
     if (ctx.kind === 'card') {
       if (game.state.players[revealedFor].hand[ctx.handIndex] !== ctx.cardId) return;
-      r = game.playCard(ctx.handIndex);
+      r = game.playCard(ctx.handIndex, ctx.target);
     } else {
       r = game.accessServer();
     }
     if (r.ok) pb.sync(); else render();
   }
 
+  // ---------- 受信メール確認モーダル ----------
+  function openMailModal(mailUid) {
+    if (!isIdle() || revealedFor === null) return;
+    var p = game.state.players[revealedFor];
+    var mail = p.inbox.filter(function (m) { return m.uid === mailUid; })[0];
+    if (!mail) return;
+    mailModalUid = mailUid;
+    $('mail-subject').textContent = mail.subject;
+    $('mail-sender').textContent = '差出人：' + mail.sender;
+    $('mail-preview').textContent = mail.preview;
+    var scanBox = $('mail-scan-box');
+    if (mail.inspected) {
+      scanBox.className = 'mail-scan-box ' + (mail.safe ? 'safe' : 'danger');
+      scanBox.textContent = '【メール解析済み】' + mail.trueSummary;
+    } else {
+      scanBox.className = 'mail-scan-box unscanned';
+      scanBox.textContent = '【未解析】安全か危険かまだ分かりません。正規メールならカード・情報・APが手に入りますが、詐欺や相手の罠メールだと被害を受けます。手札に『メール解析』があれば先に中身を調べられます。';
+    }
+    $('mail-modal').classList.remove('hidden');
+    syncPause();
+  }
+
+  function closeMailModal() {
+    mailModalUid = null;
+    $('mail-modal').classList.add('hidden');
+    syncPause();
+  }
+
   // ---------- 演出 ----------
-  // イベントを表示し、演出が終わったら playback に知らせる
   function showEvent(ev, opts) {
     clearTimeout(animTimer);
+    cancelFx();
+    clearDropHighlights();
+    replaying = !!opts.replay;
     var hpAnim = null;
-    if (!opts.replay && ev.type === 'hpChange') hpAnim = { player: ev.player, from: ev.before, to: ev.after };
-    if (!opts.replay && ev.type === 'heal') hpAnim = { player: ev.player, from: ev.hpBefore, to: ev.hpAfter };
+    if (!opts.replay && ev.type === 'hpChange' && ev.amount > 0) hpAnim = { player: ev.player, from: ev.before, to: ev.after };
+    if (!opts.replay && ev.type === 'heal' && ev.amount > 0) hpAnim = { player: ev.player, from: ev.hpBefore, to: ev.hpAfter };
     render(hpAnim ? { player: hpAnim.player, hp: hpAnim.from } : null);
 
-    if (opts.replay) { pb.finished(ev.id); return; }
+    var id = ev.id;
+    if (opts.replay) {
+      animTimer = setTimeout(function () { replaying = false; pb.finished(id); }, 250);
+      return;
+    }
 
-    // 一度だけ流す演出
-    if (ev.type === 'cardUsed') $('stage-card').firstChild.classList.add('pop');
-    if (ev.type === 'attackDeclared') fireBeam(ev.attacker, ev.defender);
-    if (ev.type === 'shieldUp' || ev.type === 'counter') addFx('server-' + ev.player, 'fx-shield');
+    if (ev.type === 'cardUsed' && $('stage-card').firstChild) $('stage-card').firstChild.classList.add('pop');
+    if (ev.type === 'attackDeclared') {
+      var targetEl = ev.targetType === 'pc' ? $('pc-' + ev.defender + '-' + ev.pcIndex) : $('server-' + ev.defender);
+      fireBeamTo($('player-' + ev.attacker), targetEl, ev.attacker, ev.targetType === 'pc' ? 'counter' : '');
+    }
+    if (ev.type === 'mailSent') {
+      fireBeamTo($('player-' + ev.attacker), $('inbox-' + ev.defender), ev.attacker, 'counter');
+    }
+    if (ev.type === 'shieldUp' || ev.type === 'wafUp' || ev.type === 'counter' || ev.type === 'edrBlock') {
+      addFx('server-' + ev.player, 'fx-shield');
+    }
+    if (ev.type === 'pcHijacked') {
+      addFx('pc-' + ev.defender + '-' + ev.pcIndex, 'fx-hit');
+      floatText('pc-' + ev.defender + '-' + ev.pcIndex, '乗っ取り!', 'dmg');
+    }
+    if (ev.type === 'pcCleaned') {
+      addFx('pc-' + ev.player + '-' + ev.pcIndex, 'fx-heal');
+      floatText('pc-' + ev.player + '-' + ev.pcIndex, '修復!', 'heal');
+    }
     if (ev.type === 'hpChange') {
-      addFx('server-' + ev.player, 'fx-hit');
-      floatText('server-' + ev.player, '−' + ev.amount, 'dmg');
+      if (ev.amount > 0) {
+        if (ev.cause === 'counter') {
+          var fromP = (ev.player + 1) % 2;
+          fireBeamTo($('player-' + fromP), $('server-' + ev.player), fromP, 'counter');
+        }
+        addFx('server-' + ev.player, 'fx-hit');
+        floatText('server-' + ev.player, '−' + ev.amount, 'dmg');
+      } else {
+        floatText('server-' + ev.player, ev.wafBlocked ? 'WAF防御!' : '0（軽減）', 'block');
+      }
     }
     if (ev.type === 'heal' && ev.amount > 0) {
       addFx('server-' + ev.player, 'fx-heal');
       floatText('server-' + ev.player, '+' + ev.amount, 'heal');
     }
-    if (hpAnim) tweenHp(hpAnim.player, hpAnim.from, hpAnim.to, FX_TIME.hpChange - 200);
+    var dur = (ev.type === 'hpChange' && ev.amount === 0) ? 700 : (FX_TIME[ev.type] || 400);
+    if (hpAnim) tweenHp(hpAnim.player, hpAnim.from, hpAnim.to, dur - 200);
 
-    var id = ev.id;
-    animTimer = setTimeout(function () { pb.finished(id); }, FX_TIME[ev.type] || 400);
+    animTimer = setTimeout(function () { pb.finished(id); }, dur);
   }
 
   function addFx(id, cls) {
@@ -580,38 +979,44 @@ SBC.UI = (function () {
     var f = el('div', 'float ' + cls, text);
     e.appendChild(f);
   }
-  // HPの数字とゲージを from から to へ少しずつ変える（表示だけ。状態はすでに確定している）
   function tweenHp(player, from, to, ms) {
     var start = performance.now();
+    var bar = $('hp-bar-' + player);
+    if (bar) bar.style.transition = 'none';
     (function step(now) {
       var t = Math.min(1, (now - start) / ms);
       var v = Math.round(from + (to - from) * t);
-      var num = $('hp-num-' + player), bar = $('hp-bar-' + player);
-      if (!num || !bar) return;
-      num.textContent = Math.max(0, v) + ' / ' + SBC.Config.MAX_HP;
-      bar.style.width = Math.max(0, v) / SBC.Config.MAX_HP * 100 + '%';
-      if (t < 1) requestAnimationFrame(step);
+      var num = $('hp-num-' + player), b = $('hp-bar-' + player);
+      if (!num || !b) { hpRaf = null; return; }
+      var clamped = Math.max(0, v);
+      num.textContent = clamped + ' / ' + SBC.Config.MAX_HP;
+      b.style.width = clamped / SBC.Config.MAX_HP * 100 + '%';
+      if (b.parentNode) b.parentNode.classList.toggle('low', clamped <= SBC.Config.MAX_HP * 0.3);
+      if (t < 1) hpRaf = requestAnimationFrame(step);
+      else hpRaf = null;
     })(start);
   }
-  // 攻撃側のPCから攻撃対象のサーバーへ光線を飛ばす
-  function fireBeam(from, to) {
-    var a = $('player-' + from).getBoundingClientRect();
-    var b = $('server-' + to).getBoundingClientRect();
+  function fireBeamTo(fromEl, toEl, fromIdx, kind) {
+    if (!fromEl || !toEl) return;
+    var a = fromEl.getBoundingClientRect();
+    var b = toEl.getBoundingClientRect();
     var beam = $('beam');
-    var x1 = from === 0 ? a.right : a.left, x2 = b.left + b.width / 2;
+    var x1 = fromIdx === 0 ? a.right : a.left, x2 = b.left + b.width / 2;
     var y = b.top + b.height / 2;
     beam.style.top = y + 'px';
     beam.style.left = Math.min(x1, x2) + 'px';
     beam.style.width = Math.abs(x2 - x1) + 'px';
-    beam.className = 'beam ' + (from === 0 ? 'ltr' : 'rtl');
-    void beam.offsetWidth; // アニメーションをやり直すため
+    beam.className = 'beam ' + (fromIdx === 0 ? 'ltr' : 'rtl') + (kind === 'counter' ? ' counter' : '');
+    void beam.offsetWidth;
     beam.classList.add('go');
-    setTimeout(function () { beam.className = 'beam hidden'; }, 900);
+    clearTimeout(beamTimer);
+    beamTimer = setTimeout(function () { beamTimer = null; beam.className = 'beam hidden'; }, 900);
   }
 
   // ---------- 初期化 ----------
   function buildRulesCards() {
     var box = $('rules-cards');
+    box.innerHTML = '';
     SBC.CARD_DEFS.forEach(function (def) {
       var rc = el('div', 'rc t-' + def.type);
       rc.appendChild(el('b', '', def.name + '（' + SBC.CARD_TYPES[def.type].label + '・AP' + def.ap + '）'));
@@ -636,12 +1041,10 @@ SBC.UI = (function () {
       coverFrom = game.state.events.length;
       render();
     });
-    // 「次へ」は、押したときに表示していたイベントの番号を渡す（連打しても1つずつ）
     $('btn-next').addEventListener('click', function () { if (!pb.next(pb.token())) render(); });
     $('btn-back').addEventListener('click', function () { if (!pb.back()) render(); });
     $('btn-end').addEventListener('click', function () {
       if (!isIdle()) return;
-      // 成功したら sync が最初のイベントを表示する（そこで描画される）
       if (game.endTurn().ok) pb.sync(); else render();
     });
     $('btn-pass').addEventListener('click', function () {
@@ -651,19 +1054,42 @@ SBC.UI = (function () {
     $('btn-access').addEventListener('click', function () { openConfirm({ kind: 'access' }); });
     $('btn-confirm-ok').addEventListener('click', runConfirm);
     $('btn-confirm-cancel').addEventListener('click', closeConfirm);
+    $('btn-mail-close').addEventListener('click', closeMailModal);
+    $('btn-mail-open').addEventListener('click', function () {
+      var uid = mailModalUid;
+      closeMailModal();
+      if (uid === null || !isIdle()) return;
+      if (game.openMail(uid).ok) pb.sync(); else render();
+    });
+    $('btn-mail-delete').addEventListener('click', function () {
+      var uid = mailModalUid;
+      closeMailModal();
+      if (uid === null || !isIdle()) return;
+      if (game.deleteMail(uid).ok) pb.sync(); else render();
+    });
+    $('speed').value = pb.speed;
     $('speed').addEventListener('change', function () { pb.setSpeed(this.value); render(); });
-    $('btn-rules').addEventListener('click', function () { $('rules-modal').classList.remove('hidden'); });
-    $('btn-rules-close').addEventListener('click', function () { $('rules-modal').classList.add('hidden'); });
+    $('btn-rules').addEventListener('click', function () { $('rules-modal').classList.remove('hidden'); syncPause(); });
+    $('btn-rules-close').addEventListener('click', function () { $('rules-modal').classList.add('hidden'); syncPause(); render(); });
     $('btn-rematch').addEventListener('click', function () { startGame(mode); });
     $('btn-to-mode').addEventListener('click', function () { openModeSelect(false); });
     $('btn-mode').addEventListener('click', function () { openModeSelect(game.state.phase !== 'over'); });
-    $('btn-mode-cancel').addEventListener('click', function () { $('mode').classList.add('hidden'); });
+    $('btn-mode-cancel').addEventListener('click', function () { $('mode').classList.add('hidden'); syncPause(); render(); });
     $('btn-mode-cpu').addEventListener('click', function () { startGame('cpu'); });
     $('btn-mode-pvp').addEventListener('click', function () { startGame('pvp'); });
-    $('central-server').innerHTML = serverSvg(90, 96, true);
+    document.addEventListener('keydown', function (e) {
+      if (e.key !== 'Escape') return;
+      if (!$('mail-modal').classList.contains('hidden')) closeMailModal();
+      else if (!$('confirm').classList.contains('hidden')) closeConfirm();
+      else if (!$('rules-modal').classList.contains('hidden')) { $('rules-modal').classList.add('hidden'); syncPause(); render(); }
+      else if (!$('mode').classList.contains('hidden') && !$('mode-cancel-wrap').classList.contains('hidden')) {
+        $('mode').classList.add('hidden'); syncPause(); render();
+      }
+    });
+    $('central-server').innerHTML = serverSvg(84, 90, true);
     $('central-server').style.color = 'var(--cyan)';
     render();
-    openModeSelect(false); // 最初にモードを選ぶ
+    openModeSelect(false);
   }
 
   return { init: init, getGame: function () { return game; }, getPlayback: function () { return pb; } };
