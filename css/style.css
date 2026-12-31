@@ -644,3 +644,12 @@ button { font: inherit; }
 .mode-btn b { font-size: 22px; color: var(--cyan); }
 .mode-btn span { font-size: 13px; color: var(--muted); line-height: 1.6; }
 .tag.thinking { animation: blink 1s infinite; }
+
+/* 使えるが効果が薄いときの注意（使えない理由の赤と区別する） */
+.confirm-why.caution { color: #ffd98a; }
+.intel-box .intel-row { margin-top: 2px; }
+
+/* 上部のターン表示が狭い幅で折れて重ならないように */
+.topbar { flex-wrap: wrap; }
+.turn-indicator, .turn-indicator span { white-space: nowrap; }
+@media (max-width: 1200px) { .logo span { display: none; } }

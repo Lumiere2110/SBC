@@ -46,26 +46,27 @@ SBC.CARD_DEFS = [
     targetScope: 'enemy_any',
     target: '相手サーバー / 相手PC', verb: '攻撃を実行',
     short: '🖥 -3ダメージ\n💻 PC乗っ取り＆AP-1',
-    text: 'サーバーへ3ダメージ（FW軽減可）。PCへ使うと対象PCを乗っ取り＋相手APを1奪う。',
+    text: 'サーバーへ3ダメージ（FW軽減可）。PCへ使うと対象PCを乗っ取り＋相手AP-1（乗っ取り済みならサーバーへ2ダメージ）。',
     real: 'トロイの木馬などの不正プログラムを端末へ侵入させる攻撃です。'
   },
   {
     id: 'ddos', name: 'DDoS攻撃', type: 'attack', ap: 3,
     effect: { kind: 'attack', attackKind: 'ddos', damage: 3, overload: 2 }, timing: 'main', count: 6,
-    targetScope: 'enemy_server',
+    targetScope: 'enemy_server', defendHint: 'ダメージを0にすれば過負荷（次ターンAP-2）も防げます',
     target: '相手サーバー', verb: 'DDoSを実行',
     short: '🖥 -3ダメージ\n⚡ 次ターンAP-2',
     text: '相手サーバーに3ダメージ＋過負荷（次ターン開始時の回復AP-2）。FWで軽減可。',
-    real: '大量アクセスを集中させてサーバーの処理能力を枯渇させる攻撃です。'
+    real: '多数の端末から一斉に大量の通信を送り、サーバーや回線を使えなくする攻撃です。'
   },
   {
     id: 'sql_injection', name: 'SQLインジェクション', type: 'attack', ap: 3,
     effect: { kind: 'attack', attackKind: 'sql_injection', damage: 3, bypassFirewall: true, leakDeck: true }, timing: 'main', count: 6,
     targetScope: 'enemy_server',
+    defendHint: 'ファイアウォールは効きません。WAFなら完全に防げます',
     target: '相手サーバー', verb: 'SQLiを実行',
     short: '🛡FW貫通 🖥 -3\n🔍 山札1枚を覗き見',
     text: '通常FWを貫通して3ダメージ＋山札の上1枚を覗き見。WAFで完全防御。',
-    real: 'Webアプリの入力欄に不正なDB命令を混ぜ、通常FWをすり抜ける攻撃です。'
+    real: 'Webアプリへの入力に不正なDB命令を混ぜ、データを盗んだり書き換えたりする攻撃です。通常のWeb通信として届くため、ネットワークのFWだけでは防ぎにくいとされます。'
   },
   {
     id: 'ransomware', name: 'ランサムウェア', type: 'attack', ap: 4,
@@ -73,8 +74,8 @@ SBC.CARD_DEFS = [
     targetScope: 'enemy_any',
     target: '相手サーバー / 相手PC', verb: '実行する',
     short: '🖥 -3（乗っ取りPC有で-5貫通）\n💻 PC乗っ取り＆AP-2',
-    text: 'サーバーへ3ダメージ（相手PCが乗っ取り中なら横展開で5ダメージ＆FW貫通）。PCへ使うと乗っ取り＋相手AP-2。',
-    real: 'データを暗号化して業務を止めるマルウェア。感染PCからサーバーへ横展開します。'
+    text: 'サーバーへ3ダメージ（相手PCが乗っ取り中なら横展開で5ダメージ＆FW貫通）。PCへ使うと乗っ取り＋相手AP-2（乗っ取り済みならサーバーへ2ダメージ）。',
+    real: 'データを暗号化し、元に戻すことと引き換えに身代金を要求するマルウェアです。感染PCを足場に、サーバーへ被害が広がることもあります。'
   },
   {
     id: 'phishing', name: 'フィッシング', type: 'attack', ap: 2,
@@ -83,7 +84,7 @@ SBC.CARD_DEFS = [
     target: '相手の受信トレイ', verb: '偽メール送信',
     short: '✉ 偽メール送信\n開封で💻乗っ取り＆次攻撃+2',
     text: 'FW無視で相手の受信トレイに偽メールを送る。開封されるとPC乗っ取り＋次のサーバー攻撃+2＆FW貫通。',
-    real: '正規連絡を装うメールで認証情報奪取や端末乗っ取りを狙う攻撃です。'
+    real: '正規の連絡を装ったメールなどで偽サイトへ誘導し、IDやパスワードを盗む手口です。添付ファイルで端末への感染を狙うこともあります。'
   },
   {
     id: 'social_eng', name: 'ソーシャルEng.', type: 'attack', ap: 2,
@@ -107,11 +108,11 @@ SBC.CARD_DEFS = [
   },
   {
     id: 'waf', name: 'WAF', type: 'defense', ap: 2,
-    effect: { kind: 'waf', amount: 2 }, timing: 'both', count: 6,
+    effect: { kind: 'waf', amount: 1 }, timing: 'both', count: 6,
     targetScope: 'self_server',
     target: '自ネットワーク領域', verb: 'WAFを展開',
-    short: '🧱 SQLi完全防御(0)\n通常攻撃も -2軽減',
-    text: '次のサーバー攻撃を2軽減。SQLインジェクションならダメージと情報流出を完全に防ぐ。',
+    short: '🧱 SQLi完全防御(0)\nほかの攻撃は -1軽減',
+    text: '次に受けるサーバー攻撃がSQLインジェクションなら、ダメージと情報流出を完全に防ぐ。ほかの攻撃は1軽減（FW貫通の攻撃にも有効）。',
     real: 'Webアプリの通信内容を検査し、SQLインジェクション等を防ぎます。'
   },
   {
@@ -121,15 +122,15 @@ SBC.CARD_DEFS = [
     target: '自分のPC', verb: 'EDRを実行',
     short: '✨ 乗っ取りPCを修復\n🛡 PC攻撃を完全防御',
     text: '自ターンは乗っ取りPC1台を修復。PC攻撃を受けたときは侵入を完全防御。',
-    real: 'PCの不審な挙動を監視・検知し、マルウェア感染の阻止や駆除を行います。'
+    real: 'PCの動きを監視・記録して不審な挙動を見つけ、隔離や調査、復旧を助ける仕組みです。'
   },
   {
     id: 'backup', name: 'バックアップ', type: 'defense', ap: 2,
     effect: { kind: 'heal', amount: 3 }, timing: 'main', count: 6,
     targetScope: 'self_server',
     target: '自分のサーバー', verb: '復元を実行',
-    short: '💙 サーバーHP +3（最大10）\n⚡ 異常状態も解除',
-    text: 'サーバーHPを3回復（最大10）＋DDoS過負荷・認証流出を解除。',
+    short: '💙 サーバーHP +3（最大10）\n⚡ 過負荷のAP減も回復',
+    text: 'サーバーHPを3回復（最大10）。このターンにDDoSの過負荷で減ったAPを取り戻し、認証流出も解除する。',
     real: '安全な控えからサーバーを復旧し、障害や被害から回復します。'
   },
   {
@@ -158,7 +159,7 @@ SBC.CARD_DEFS = [
     targetScope: 'self_pc_slot',
     target: 'PC増設 / 乗っ取りPC', verb: 'PC召喚／入替',
     short: '💻 PC増設（最大AP+2＆AP+1）\n♻ 乗っ取りPC廃棄入替',
-    text: '正常PCを1台召喚（上限3台・最大AP+2＆AP+1）。乗っ取りPCを選べば廃棄して新品へ入替。',
+    text: '正常PCを1台召喚（上限3台・最大AP+2＆AP+1）。乗っ取りPCを選べば廃棄して新品へ入替（こちらもAP+1）。',
     real: '端末増設で処理能力を高めたり、侵害端末を廃棄してクリーンな端末へ入れ替える運用です。'
   },
   {
@@ -189,7 +190,7 @@ SBC.CARD_DEFS = [
     real: 'ログ断片や構成情報などのインテリジェンスデータ。分析で決定打になります。'
   },
   {
-    id: 'acquire', name: 'カード取得', type: 'special', ap: 2,
+    id: 'acquire', name: 'カード取得', type: 'special', ap: 1,
     effect: { kind: 'draw', amount: 1 }, timing: 'main', count: 4,
     targetScope: 'central_vault',
     target: 'カード保管庫', verb: 'カード取得',

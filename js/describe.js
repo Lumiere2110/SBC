@@ -10,6 +10,13 @@ SBC.Describe = (function () {
   function card(id) { return SBC.CARDS[id]; }
   function other(i) { return (i + 1) % SBC.Config.PLAYER_COUNT; }
 
+  // 攻撃の名前と、防御側が知っておくべきこと（カードデータの defendHint）
+  function attackName(kind) { return SBC.CARDS[kind] ? SBC.CARDS[kind].name : '攻撃'; }
+  function attackHint(kind, targetType) {
+    if (targetType === 'pc') return 'EDR または 反撃プログラム で防御可能';
+    return (SBC.CARDS[kind] && SBC.CARDS[kind].defendHint) || '';
+  }
+
   function targetText(cardId, user, target) {
     var def = card(cardId);
     var kind = def.effect.kind;
@@ -70,7 +77,8 @@ SBC.Describe = (function () {
       case 'centralFortified':
         return ev.player === opp;
       case 'mailSent': return ev.attacker === opp;
-      case 'intelGained': return ev.player === opp;
+      // ソーシャルエンジニアリングで漏れた手札は、漏らした本人にも知らせる
+      case 'intelGained': return ev.player === opp && !(ev.cause === 'social_eng' && ev.targetPlayer === viewer);
       case 'pcHijacked': return ev.defender === opp && (ev.attackKind === 'scam_malware' || ev.attackKind === 'phishing');
       case 'hpChange': return ev.player === opp && (ev.cause === 'scam_malware' || ev.cause === 'phishing');
     }
@@ -136,11 +144,12 @@ SBC.Describe = (function () {
         break;
       case 'attackDeclared':
         if (ev.targetType === 'pc') {
-          L.push(name(ev.defender) + 'の ' + ev.pcName + ' を狙撃！');
-          L.push('防御側：EDR または 反撃プログラム で防御可能');
+          L.push('『' + attackName(ev.attackKind) + '』が ' + name(ev.defender) + 'の ' + ev.pcName + ' へ侵入しようとしています');
+          L.push('防御側：' + attackHint(ev.attackKind, 'pc'));
         } else {
-          L.push(name(ev.defender) + 'のサーバーへ ' + ev.damage + ' ダメージ攻撃' + (ev.bypassFirewall ? '【FW貫通】' : ''));
+          L.push('『' + attackName(ev.attackKind) + '』：' + name(ev.defender) + 'のサーバーへ ' + ev.damage + ' ダメージ攻撃' + (ev.bypassFirewall ? '【FW貫通】' : ''));
           if (ev.bonusReasons && ev.bonusReasons.length) L.push('ボーナス：' + ev.bonusReasons.join('／'));
+          if (attackHint(ev.attackKind, 'server')) L.push('防御側：' + attackHint(ev.attackKind, 'server'));
         }
         break;
       case 'shieldUp': L.push('🛡 次のサーバー被弾 −' + ev.amount + '（合計 −' + ev.shieldAfter + '）'); break;
@@ -148,7 +157,8 @@ SBC.Describe = (function () {
       case 'edrBlock': L.push('🛡 EDRが ' + ev.pcName + ' への侵入を完全遮断！'); break;
       case 'heal':
         L.push('💙 ' + name(ev.player) + 'のHP ' + ev.hpBefore + ' → ' + ev.hpAfter + (ev.amount > 0 ? '（+' + ev.amount + '）' : '（最大）'));
-        if (ev.clearedOverload || ev.clearedAuthLeak) L.push('異常状態を解除しました');
+        if (ev.apRestored > 0) L.push('⚡ 過負荷で失ったAPを ' + ev.apRestored + ' 取り戻しました');
+        if (ev.clearedAuthLeak) L.push('🔑 認証流出を解除しました');
         break;
       case 'counter': L.push('⛨ 攻撃を完全防御 → 相手へ ' + ev.damage + ' ダメージ反撃！'); break;
       case 'pass': L.push(name(ev.player) + 'は防御しませんでした'); break;
@@ -166,7 +176,7 @@ SBC.Describe = (function () {
         break;
       case 'overloadApplied': L.push('⚡ ' + name(ev.defender) + 'の次ターン回復AP −' + ev.amount); break;
       case 'pcSummoned': L.push('💻 ' + ev.pcName + ' を召喚（最大AP ' + ev.maxApAfter + (ev.apGain > 0 ? '／即AP+' + ev.apGain : '') + '）'); break;
-      case 'pcReplaced': L.push('♻ ' + ev.oldName + ' を廃棄 → ' + ev.newName + '（最大AP ' + ev.maxApAfter + '）'); break;
+      case 'pcReplaced': L.push('♻ ' + ev.oldName + ' を廃棄 → ' + ev.newName + '（最大AP ' + ev.maxApAfter + (ev.apGain > 0 ? '／即AP+' + ev.apGain : '') + '）'); break;
       case 'pcHijacked':
         L.push('☠ ' + name(ev.defender) + 'の ' + ev.pcName + ' が乗っ取り状態に！（最大AP ' + ev.maxApAfter + '）');
         if (ev.authLeaked) L.push('🔑 認証流出：次の相手サーバー攻撃 +2＆FW貫通');
@@ -192,7 +202,11 @@ SBC.Describe = (function () {
         L.push(name(ev.player) + ' AP ' + ev.before + ' → ' + ev.after + (ev.delta >= 0 ? '（+' + ev.delta + '）' : '（−' + Math.abs(ev.delta) + '）'));
         break;
       case 'intelGained':
-        L.push(viewer === ev.player ? '🔍 ' + ev.summary : name(ev.player) + 'が情報を取得');
+        if (ev.cause === 'social_eng' && viewer === ev.targetPlayer) {
+          L.push('⚠ あなたの手札『' + card(ev.peekHand[0]).name + '』が ' + name(ev.player) + ' に知られました');
+        } else {
+          L.push(viewer === ev.player ? '🔍 ' + ev.summary : name(ev.player) + 'が情報を取得');
+        }
         break;
       case 'access': L.push('📦 山札へアクセス（AP ' + ev.apBefore + '→' + ev.apAfter + '）'); break;
       case 'centralAccess': L.push('🏢 【' + ev.roomName + '】' + ev.label + '（AP ' + ev.apBefore + '→' + ev.apAfter + '）'); break;
@@ -275,8 +289,8 @@ SBC.Describe = (function () {
         return {
           cat: 'battle', icon: ev.targetType === 'pc' ? '💻' : '⚔', tone: 'dmg', who: who,
           text: ev.targetType === 'pc'
-            ? name(ev.defender) + 'の' + ev.pcName + 'へ侵入攻撃'
-            : name(ev.defender) + 'サーバーへ' + ev.damage + '攻撃' + (ev.bypassFirewall ? '(貫通)' : '')
+            ? attackName(ev.attackKind) + '：' + name(ev.defender) + 'の' + ev.pcName + 'へ侵入攻撃'
+            : attackName(ev.attackKind) + '：' + name(ev.defender) + 'サーバーへ' + ev.damage + '攻撃' + (ev.bypassFirewall ? '(貫通)' : '')
         };
       case 'shieldUp': return { cat: 'battle', icon: '🛡', tone: 'def', who: who, text: 'FW展開（−' + ev.amount + '）' };
       case 'wafUp': return { cat: 'battle', icon: '🧱', tone: 'def', who: who, text: 'WAF展開（SQLi完全防御）' };
@@ -316,6 +330,9 @@ SBC.Describe = (function () {
       case 'apChange':
         return { cat: 'mail', icon: '⚡', tone: ev.delta > 0 ? 'heal' : 'dmg', who: who, text: 'AP ' + ev.before + '→' + ev.after };
       case 'intelGained':
+        if (ev.cause === 'social_eng' && viewer === ev.targetPlayer) {
+          return { cat: 'mail', icon: '⚠', tone: 'dmg', who: null, text: name(viewer) + 'の手札『' + card(ev.peekHand[0]).name + '』が漏洩' };
+        }
         return { cat: 'central', icon: '🔍', tone: 'info', who: who, text: viewer === ev.player ? ev.summary : '情報を取得' };
       case 'centralAccess': return null; // 後続の結果イベント1行に集約
       case 'honeypotTriggered':
@@ -360,6 +377,7 @@ SBC.Describe = (function () {
 
   return {
     name: name, setNames: setNames, isHidden: isHidden,
-    title: title, lines: lines, actor: actor, logEntry: logEntry, logLines: logLines, targetText: targetText
+    title: title, lines: lines, actor: actor, logEntry: logEntry, logLines: logLines, targetText: targetText,
+    attackName: attackName, attackHint: attackHint
   };
 })();

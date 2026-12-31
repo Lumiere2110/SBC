@@ -9,6 +9,7 @@ SBC.Config = {
   INITIAL_HP: 10,       // 個人サーバーの初期HP（耐久値）
   MAX_HP: 10,           // HPの上限（バックアップで回復しても超えない）
   BASE_AP: 4,           // 基本AP（これに正常PC1台あたり AP_PER_PC を加算）
+  FIRST_TURN_AP: 4,     // 先攻の最初のターンだけのAP（先攻が有利になりすぎないように）
   AP_PER_PC: 2,         // 正常なPC1台ごとに増える最大AP・回復AP
   INITIAL_PCS: 1,       // 初期PC台数（1台 → 初期最大APは 4+2 = 6）
   MAX_PCS: 3,           // 所持できるPCの上限（3台 → 最大AP 10）

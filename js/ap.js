@@ -16,6 +16,7 @@ SBC.AP = {
     var max = SBC.AP.maxFor(player);
     var penalty = Math.min(player.overload || 0, Math.max(0, max - 1));
     player.overload = 0;
+    player.overloadLoss = penalty; // このターンに過負荷で失ったAP（『バックアップ』で取り戻せる）
     player.ap = Math.max(1, max - penalty);
     return { ap: player.ap, max: max, overloadUsed: penalty };
   },
@@ -32,11 +33,11 @@ SBC.AP = {
     return true;
   },
 
-  // 増やす（現在の最大APまで）
+  // 増やす（現在の最大APまで）。PCが乗っ取られて残りAPが最大APを上回っているときも、減らしはしない
   gain: function (player, amount) {
     var max = SBC.AP.maxFor(player);
     var before = player.ap;
-    player.ap = Math.min(max, player.ap + amount);
+    player.ap = Math.max(before, Math.min(max, player.ap + amount));
     return player.ap - before;
   },
 

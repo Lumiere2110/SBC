@@ -21,6 +21,7 @@ function setup(hand0, hand1, opts) {
   const g = new SBC.Game(Object.assign({ disableRandomMail: true }, opts || {}));
   g.state.players[0].hand = hand0.slice();
   g.state.players[1].hand = hand1.slice();
+  g.state.players[0].ap = 6; // 先攻の最初のターンだけのAP制限は別のテストで確認する
   return g;
 }
 
@@ -34,10 +35,14 @@ test('2人分のプレイヤー・山札・初期手札', () => {
 });
 
 console.log('[2] HPとAP');
-test('初期HP10・手番プレイヤーはAP6', () => {
+test('初期HP10・先攻の最初のターンだけAP4、次のターンからは6', () => {
   const g = new SBC.Game();
   assert.strictEqual(g.state.players[0].hp, 10);
   assert.strictEqual(g.state.players[1].hp, 10);
+  assert.strictEqual(g.state.players[0].ap, SBC.Config.FIRST_TURN_AP);
+  g.endTurn();
+  assert.strictEqual(g.state.players[1].ap, 6);
+  g.endTurn();
   assert.strictEqual(g.state.players[0].ap, 6);
 });
 test('APが足りないカードは使えない', () => {
@@ -193,7 +198,7 @@ test('カード取得カードでも1枚取得できる', () => {
   const g = setup(['acquire'], []);
   g.playCard(0);
   assert.strictEqual(g.state.players[0].hand.length, 1);
-  assert.strictEqual(g.state.players[0].ap, 4);
+  assert.strictEqual(g.state.players[0].ap, 5);
 });
 test('山札が空なら取得できない', () => {
   const g = setup(['acquire'], []);
@@ -797,6 +802,85 @@ test('ハニーポットはフィールド設置管理され、発動後に使�
   g.centralAction('db_get_info'); // P1のハニーポット発動
   assert.strictEqual(g.state.players[0].field.length, 0);
   assert.deepStrictEqual(g.state.players[0].discard, ['honeypot']);
+});
+
+console.log('[15] 調査で見つかった不具合の再発防止');
+test('バックアップ：過負荷で減ったAPを取り戻す', () => {
+  const g = setup(['ddos'], ['backup']);
+  g.playCard(0); g.pass(); g.endTurn();
+  const p = g.state.players[1];
+  assert.strictEqual(p.ap, 4); // 6 − 過負荷2
+  g.playCard(0);
+  assert.strictEqual(p.ap, 4); // 4 − 2（カード） + 2（取り戻した分）
+  assert.strictEqual(g.state.events[g.state.events.length - 1].apRestored, 2);
+});
+test('CPUのカード取得・カード取得カード・情報カードの保存も、ハニーポットに検知される', () => {
+  let g = setup(['honeypot'], []);
+  g.playCard(0); g.endTurn();
+  SBC.AI.perform(g, SBC.AI.decide(g, 1));
+  assert.strictEqual(g.state.central.honeypots[0], 0);
+  ['acquire', 'intel_card'].forEach((id) => {
+    g = setup(['honeypot'], [id]);
+    g.playCard(0); g.endTurn(); g.playCard(0);
+    assert.strictEqual(g.state.central.honeypots[0], 0, id);
+  });
+});
+test('防御タイミング中に施設の操作をしても、防御側のカードは使われない', () => {
+  const g = setup(['brute_force', 'honeypot'], ['counter_program']);
+  g.playCard(0);
+  assert.strictEqual(g.centralAction('sec_honeypot').ok, false);
+  assert.strictEqual(g.state.players[1].hand.length, 1);
+  assert.strictEqual(g.state.phase, 'response');
+});
+test('カード交換：情報カードは山札に混ざらず、戻したカードをすぐ引き直さない', () => {
+  let g = setup(['intel_card'], []);
+  g.centralAction('vault_exchange', { handIndex: 0 });
+  assert.strictEqual(g.state.deck.indexOf('intel_card'), -1);
+  assert.deepStrictEqual(g.state.players[0].discard, ['intel_card']);
+  g = setup(['waf'], []);
+  g.state.deck = ['ddos'];
+  g.centralAction('vault_exchange', { handIndex: 0 });
+  assert.deepStrictEqual(g.state.players[0].hand, ['ddos']);
+  assert.deepStrictEqual(g.state.deck, ['waf']);
+});
+test('APを増やすメールで、残りAPが減ることはない（PCを乗っ取られた直後）', () => {
+  const g = setup([], []);
+  const p = g.state.players[0];
+  p.pcs[0].status = 'hijacked'; // 最大APは4、残りは6
+  SBC.AP.gain(p, 2);
+  assert.strictEqual(p.ap, 6);
+});
+test('手札が漏れた本人には、何が漏れたか表示される（相手の行動として隠さない）', () => {
+  const g = setup(['social_eng'], ['waf']);
+  g.playCard(0);
+  g.openMail(g.state.players[1].inbox[0].uid, 1);
+  const ev = g.state.events[g.state.events.length - 1];
+  assert.strictEqual(ev.type, 'intelGained');
+  assert.strictEqual(SBC.Describe.isHidden(ev, 1), false);
+  assert.match(SBC.Describe.lines(ev, 1).join(), /WAF/);
+});
+test('攻撃を受けた側に、攻撃の名前と防ぎ方が表示される', () => {
+  const g = setup(['sql_injection'], []);
+  g.playCard(0);
+  const text = SBC.Describe.lines(g.state.events[g.state.events.length - 1], 1).join();
+  assert.match(text, /SQLインジェクション/);
+  assert.match(text, /WAF/);
+});
+test('CPU：設置済みのWAF・FWで防げる攻撃には、手札の防御カードを使わない', () => {
+  const g = setup(['sql_injection'], ['waf', 'waf', 'counter_program']);
+  g.endTurn(); g.playCard(0); g.endTurn();
+  g.playCard(0);
+  assert.strictEqual(SBC.AI.decide(g, 1).type, 'pass');
+});
+test('過去のイベントを見ている間に新しいイベントが起きたら、そちらの表示に切り替わる', () => {
+  const evs = [{ id: 0 }];
+  const none = () => {};
+  const pb = new SBC.Playback(() => evs, { show: none, review: none, idle: none, changed: none }, { set: none, clear: none });
+  pb.sync(); pb.finished(0); pb.next(0); pb.back();
+  assert.strictEqual(pb.isReviewing(), true);
+  evs.push({ id: 1 }); pb.sync();
+  assert.strictEqual(pb.isReviewing(), false);
+  assert.strictEqual(pb.showing, 1);
 });
 
 console.log(`\n${passed} 件成功` + (process.exitCode ? '（失敗あり）' : ''));

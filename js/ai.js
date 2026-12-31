@@ -36,6 +36,12 @@ SBC.AI = (function () {
   // ---------- 相手の攻撃を受けたとき ----------
   function decideResponse(game, me) {
     var p = game.state.pending;
+    var self = game.state.players[me];
+    // すでに設置してあるFW・WAFだけで0ダメージにできるなら、カードとAPを使わない
+    if (p && p.targetType === 'server') {
+      if (p.attackKind === 'sql_injection' && self.waf > 0) return { type: 'pass' };
+      if (p.damage <= (p.bypassFirewall ? 0 : self.shield) + self.waf) return { type: 'pass' };
+    }
     if (p && p.targetType === 'pc') {
       // PCへの攻撃：EDR → 反撃プログラム → パス
       var edr = findCard(game, me, function (d) { return d.effect.kind === 'edr'; });
@@ -119,6 +125,12 @@ SBC.AI = (function () {
       if (addPc >= 0) return { type: 'play', handIndex: addPc, target: { mode: 'add' } };
     }
 
+    // 3.5 過負荷でAPを失い、HPも減っているなら、バックアップで両方取り戻す（APの差し引きは0）
+    if (self.overloadLoss >= 2 && self.hp < SBC.Config.MAX_HP) {
+      var recover = findCard(game, me, function (d) { return d.effect.kind === 'heal'; });
+      if (recover >= 0) return { type: 'play', handIndex: recover };
+    }
+
     // 4. HPが半分以下または異常状態ならバックアップで回復
     if (self.hp <= SBC.Config.MAX_HP / 2 || self.authLeaked) {
       var heal = findCard(game, me, function (d) { return d.effect.kind === 'heal' && spare(d.ap); });
@@ -129,13 +141,14 @@ SBC.AI = (function () {
     var sqli = findCard(game, me, function (d) { return d.effect.attackKind === 'sql_injection' && spare(d.ap); }, { targetType: 'server' });
     if (sqli >= 0 && enemy.ap >= 2) return { type: 'play', handIndex: sqli, target: { targetType: 'server' } };
 
-    // 6. 相手の正常なPCが2台以上ある、または未乗っ取りなら PC攻撃 or フィッシングで崩す
+    // 6. 相手のPCがまだ1台も乗っ取られていないなら、いちばん安いPC攻撃で乗っ取る
+    //    （相手の最大APが2減り、以後のサーバー攻撃が+1になる）
     var enemyNormalPc = -1;
     for (var k = 0; k < enemy.pcs.length; k++) {
       if (enemy.pcs[k].status === 'normal') { enemyNormalPc = k; break; }
     }
-    if (enemyNormalPc >= 0 && enemy.pcs.length >= 2 && !SBC.Player.hasHijackedPc(enemy)) {
-      var pcAtk = findCard(game, me, function (d) { return d.effect.kind === 'attack' && d.effect.pcAttack && spare(d.ap); }, { targetType: 'pc', pcIndex: enemyNormalPc });
+    if (enemyNormalPc >= 0 && !SBC.Player.hasHijackedPc(enemy)) {
+      var pcAtk = findCheapest(game, me, function (d) { return d.effect.kind === 'attack' && d.effect.pcAttack && spare(d.ap); }, { targetType: 'pc', pcIndex: enemyNormalPc });
       if (pcAtk >= 0) return { type: 'play', handIndex: pcAtk, target: { targetType: 'pc', pcIndex: enemyNormalPc } };
     }
 
@@ -161,7 +174,7 @@ SBC.AI = (function () {
     if ((noAttack || self.hand.length <= 3) && s.deck.length > 0) {
       var draw = findCard(game, me, function (d) { return d.effect.kind === 'draw' && spare(d.ap); });
       if (draw >= 0) return { type: 'play', handIndex: draw };
-      if (game.checkAccess(me) === null && spare(SBC.Config.ACCESS_COST)) return { type: 'access' };
+      if (game.checkAccess(me) === null && spare(SBC.Config.ACCESS_COST)) return { type: 'central', actionId: 'vault_draw' };
     }
 
     // 9.5 余裕があれば手札の『ハニーポット』カード（AP3）や防御カード（FW／WAF）をフィールドへ伏せて設置する
@@ -178,6 +191,12 @@ SBC.AI = (function () {
     if (self.hp <= SBC.Config.MAX_HP - 3) {
       var heal2 = findCard(game, me, function (d) { return d.effect.kind === 'heal' && spare(d.ap); });
       if (heal2 >= 0) return { type: 'play', handIndex: heal2 };
+    }
+
+    // 10.5 APが余っていれば、次の攻撃を強めるために特殊情報を保存しておく（次に情報分析室で使う）
+    if (!self.weaknessFound && s.central.savedInfo[me].length === 0 && has(game, me, 'attack') &&
+        spare(2) && game.checkCentralAction(me, 'db_save_special') === null) {
+      return { type: 'central', actionId: 'db_save_special' };
     }
 
     // 11. 膠着防止：ターン開始時の最大APのまま何もできず、防御用AP確保のせいで攻撃を打てていない場合は攻撃する

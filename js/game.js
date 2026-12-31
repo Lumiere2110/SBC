@@ -239,14 +239,14 @@ SBC.Game.prototype = {
     var s = this.state;
     var idx = s.current;
     var act = SBC.Central.ACTIONS[actionId];
-    // カード必須の施設アクションは該当カード使用へ委譲する
-    if (act && act.requiresCard) {
-      var reqIdx = s.players[idx].hand.indexOf(act.requiresCard);
-      if (reqIdx < 0) return { ok: false, reason: '手札に『' + SBC.CARDS[act.requiresCard].name + '』カードがありません' };
-      return this.playCard(reqIdx, opts);
-    }
+    // 先に判定する（防御タイミング中に、防御側の手札のカードを使ってしまわないように）
     var why = this.checkCentralAction(idx, actionId, opts);
     if (why) return { ok: false, reason: why };
+    // カード必須の施設アクションは該当カード使用へ委譲する
+    if (act.requiresCard) {
+      var reqIdx = s.players[idx].hand.indexOf(act.requiresCard);
+      return this.playCard(reqIdx, opts);
+    }
 
     opts = opts || {};
     var player = s.players[idx];
@@ -337,10 +337,15 @@ SBC.Game.prototype = {
       case 'vault_exchange':
         var exIdx = typeof opts.handIndex === 'number' ? opts.handIndex : 0;
         var returnedId = player.hand.splice(exIdx, 1)[0];
-        s.deck.unshift(returnedId);
-        this.shuffleDeck(rng);
+        // 先に引いてから戻す（戻したカードをそのまま引き直さないように）
         var drawnId = SBC.Deck.draw(s.deck);
         player.hand.push(drawnId);
+        if (returnedId === 'intel_card') {
+          player.discard.push(returnedId); // 情報カードは山札のカードではないので、使用済みへ
+        } else {
+          s.deck.unshift(returnedId);
+          this.shuffleDeck(rng);
+        }
         this.emit({
           type: 'cardExchanged',
           player: idx,
@@ -525,11 +530,13 @@ SBC.Game.prototype = {
     player.hand.splice(handIndex, 1);
 
     // 設置型防御カード（ファイアウォール／WAF／ハニーポット）はフィールドへ設置し、
-    // それ以外（攻撃・回復・カウンター・即時処理）は処理後に使用済み置き場へ移動する
+    // それ以外（攻撃・回復・カウンター・即時処理）は使用済み置き場へ移動する
     var deployable = SBC.Field.isDeployable(def);
     var placedEntry = null;
     if (deployable) {
       placedEntry = SBC.Field.place(player, id);
+    } else {
+      player.discard.push(id); // イベントに写す状態と食い違わないよう、記録の前に移す
     }
 
     this.emit({
@@ -547,11 +554,9 @@ SBC.Game.prototype = {
     var handler = SBC.Effects[def.effect.kind];
     if (isResponse) {
       handler.respond(this, player, def.effect, target);
-      if (!deployable) player.discard.push(id);
       this.resolveAttack();
     } else {
       handler.apply(this, player, def.effect, target);
-      if (!deployable) player.discard.push(id);
       this.updateWinner();
     }
     return { ok: true };
@@ -577,6 +582,7 @@ SBC.Game.prototype = {
     var apBefore = player.ap;
     SBC.AP.spend(player, SBC.Config.ACCESS_COST);
     this.emit({ type: 'access', player: player.index, apBefore: apBefore, apAfter: player.ap });
+    this.recordCentralUsage(player.index, 'vault', 'カード保管庫', 'vault_draw', 'カードを引く');
     this.drawFromServer(player);
     return { ok: true };
   },
@@ -621,8 +627,7 @@ SBC.Game.prototype = {
       }
       if (topDeck) parts.push('山札の次：『' + SBC.CARDS[topDeck].name + '』');
       var infoText = parts.join(' ／ ');
-      player.intel.unshift(infoText);
-      if (player.intel.length > 5) player.intel.pop();
+      this.addIntel(player, infoText);
       this.emit({
         type: 'intelGained',
         player: idx,
@@ -671,8 +676,7 @@ SBC.Game.prototype = {
       if (player.hand.length > 0) {
         var leakedId = player.hand[0];
         var leakText = '漏洩した相手の手札：『' + SBC.CARDS[leakedId].name + '』';
-        enemy.intel.unshift(leakText);
-        if (enemy.intel.length > 5) enemy.intel.pop();
+        this.addIntel(enemy, leakText);
         this.emit({
           type: 'intelGained',
           player: enemy.index,
@@ -948,6 +952,7 @@ SBC.Game.prototype = {
     var w = SBC.Victory.check(this.state);
     if (w !== null) {
       this.state.winner = w;
+      this.state.pending = null; // 防御タイミング中にメールで倒れた場合も、攻撃待ちを残さない
       this.state.phase = 'over';
       this.emit({ type: 'gameOver', winner: w });
     }

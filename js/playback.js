@@ -47,7 +47,10 @@ SBC.Playback.prototype = {
 
   // ゲームの操作のあとに呼ぶ：まだ見ていないイベントがあれば再生を始める
   sync: function () {
-    if (this.showing === null && this.acked < this.getEvents().length - 1) this.showEvent(this.acked + 1, false);
+    if (this.showing === null && this.acked < this.getEvents().length - 1) {
+      this.reviewing = null; // 過去を見ている途中でも、新しいイベントの表示に切り替える
+      this.showEvent(this.acked + 1, false);
+    }
   },
 
   showEvent: function (index, replay) {

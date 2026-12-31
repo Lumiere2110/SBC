@@ -132,19 +132,23 @@ SBC.Effects = {
         type: 'edrBlock',
         player: player.index,
         attacker: pending.attacker,
+        pcIndex: pending.pcIndex,
         pcName: pc ? pc.name : 'PC'
       });
     }
   },
 
-  // バックアップ：HP回復＋過負荷・認証流出を解除
+  // バックアップ：HP回復＋過負荷で失ったAPを回復・認証流出を解除
   heal: {
     apply: function (game, player, effect) {
       var before = player.hp;
       var healed = SBC.HP.heal(player, effect.amount);
-      var clearedOverload = player.overload > 0;
+      // 過負荷はターン開始時にAPを減らし終えているので、失った分のAPを取り戻す形で解除する
+      var apRestored = player.overloadLoss > 0 ? SBC.AP.gain(player, player.overloadLoss) : 0;
+      var clearedOverload = player.overload > 0 || player.overloadLoss > 0;
       var clearedAuthLeak = !!player.authLeaked;
       player.overload = 0;
+      player.overloadLoss = 0;
       player.authLeaked = false;
       game.emit({
         type: 'heal',
@@ -153,6 +157,7 @@ SBC.Effects = {
         hpBefore: before,
         hpAfter: player.hp,
         clearedOverload: clearedOverload,
+        apRestored: apRestored,
         clearedAuthLeak: clearedAuthLeak
       });
     }
@@ -314,6 +319,7 @@ SBC.Effects = {
       return null;
     },
     apply: function (game, player) {
+      game.recordCentralUsage(player.index, 'database', 'データベース', 'store_intel', '情報カードを保存');
       var c = game.state.central;
       var item = {
         uid: c.nextInfoId++,
@@ -336,6 +342,7 @@ SBC.Effects = {
       return game.state.deck.length > 0 ? null : '中央サーバーの山札がありません';
     },
     apply: function (game, player, effect) {
+      game.recordCentralUsage(player.index, 'vault', 'カード保管庫', 'acquire', 'カード取得');
       for (var i = 0; i < effect.amount; i++) game.drawFromServer(player);
     }
   }

@@ -9,6 +9,11 @@ SBC.Turn = {
   begin: function (game) {
     var player = game.state.players[game.state.current];
     var res = SBC.AP.refill(player);
+    // 後攻は最初の攻撃を防ぐAPをまだ持っていないので、先攻の最初のターンだけAPを少なくする
+    if (game.state.turnNumber === 1) {
+      player.ap = Math.min(player.ap, SBC.Config.FIRST_TURN_AP);
+      res.ap = player.ap;
+    }
     game.state.phase = 'main';
     return res;
   },
